@@ -4,7 +4,7 @@
 #
 #    pip-compile --output-file=requirements.txt pyproject.toml
 #
-altair==5.5.0
+altair==6.3.0
     # via streamlit
 attrs==25.3.0
     # via
@@ -32,7 +32,7 @@ gitdb==4.0.12
     # via gitpython
 gitpython==3.2.1
     # via streamlit
-idna==3.15
+idna==3.20
     # via requests
 jinja2==3.1.6
     # via
@@ -40,17 +40,17 @@ jinja2==3.1.6
     #   pydeck
 jsonschema==4.23.0
     # via altair
-jsonschema-specifications==2024.10.1
+jsonschema-specifications==2025.9.1
     # via jsonschema
-kiwisolver==1.4.8
+kiwisolver==1.4.9
     # via matplotlib
-markupsafe==3.0.2
+markupsafe==3.0.3
     # via jinja2
 matplotlib==3.10.1
     # via pyopenms
 narwhals==2.5.0
     # via altair
-numpy>=2.0
+numpy==2.4.6
     # via
     #   contourpy
     #   matplotlib
@@ -76,9 +76,7 @@ pillow==12.3.0
     #   matplotlib
     #   streamlit
 plotly==5.24.1
-    # via
-    #   src (pyproject.toml)
-    #   streamlit-extras (needs >=5.23)
+    # via src (pyproject.toml)
 protobuf==6.33.5
     # via streamlit
 psutil==7.0.0
@@ -105,7 +103,7 @@ referencing==0.36.2
     #   jsonschema-specifications
 requests==2.33.0
     # via streamlit
-rpds-py==0.24.0
+rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
@@ -139,13 +137,9 @@ urllib3==2.8.0
 watchdog==6.0.0
     # via streamlit
 xlsxwriter
-scipy>=1.15
-# GO terms of the selected proteins (Viewer: GO enrichment)
-mygene>=3.2
-polars>=1.0.0,<2  # 2.0 removed APIs the parsers use (e.g. LazyFrame.with_row_count)
 
 # Redis Queue dependencies (for online mode)
-redis>=5.0.0
+redis>=8.2.0
 rq>=1.16.0
 
 # Reads Bruker timsTOF .d folders (TDF) for the conversion to mzML
@@ -155,12 +149,5 @@ timsrust_pyo3==0.4.1
 # Reads app.yaml, the app spec (utils/app_spec.py)
 pyyaml>=6.0
 
-# The viewers' components (tables, heatmaps, spectra, sequence view).
-# Its dependencies are listed in this file too; mygene and plotly are its
-# `analysis` extra (GO enrichment).
-openms-insight==0.7.10
-scikit-learn>=1.0
 # Writes the processing report of a run as PDF (src/workflow/processing_report.py)
 reportlab>=4.0
-# JSON tree editor of the FLASHIda Method dialog (src/render/ida_runs.py)
-streamlit-extras==1.6.0

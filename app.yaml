@@ -118,4 +118,7 @@ sync:
   - tests/test_workspace_sync.py
   - tests/test_seed_demos.py
   - tests/test_run_manager.py
+  - requirements-app.txt
+  - requirements-nodeps.txt
+  - conda-requirements.txt
   - dependency-licenses.json
