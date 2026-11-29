@@ -79,7 +79,7 @@ plotly==5.24.1
     # via src (pyproject.toml)
 protobuf==6.33.5
     # via streamlit
-psutil==7.0.0
+psutil==7.2.2
     # via src (pyproject.toml)
 pyarrow==23.0.1
     # via streamlit
