@@ -1,7 +1,7 @@
 {
     "app-name": "FLASHApp",
     "github-user": "OpenMS",
-    "version": "2.0.0-alpha.15",
+    "version": "2.0.0-alpha.17",
     "repository-name": "FLASHApp",
     "legal_links": {
         "impressum": "https://openms.de/impressum",
@@ -25,6 +25,9 @@
         }
     },
     "contributors": {
+        "enabled": true
+    },
+    "captcha": {
         "enabled": true
     },
     "online_deployment": false,
@@ -65,6 +68,12 @@
         "local": "auto",
         "online": "auto"
     },
+    "preload": [
+        "polars",
+        "pandas",
+        "pyopenms",
+        "openms_insight"
+    ],
     "data_import": {
         "enabled": true,
         "max_download_gb_online": 50,
@@ -74,5 +83,9 @@
     },
     "structure_view": {
         "alphafold_download": true
+    },
+    "loading_logo": {
+        "light": "assets/flashapp-mark-transparent-dark.svg",
+        "dark": "assets/flashapp-mark-transparent-light.svg"
     }
 }

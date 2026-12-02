@@ -2,7 +2,6 @@ import streamlit as st
 import streamlit.components.v1 as st_components
 
 from streamlit.source_util import page_icon_and_name
-from captcha.image import ImageCaptcha
 from pathlib import Path
 
 import hashlib
@@ -186,6 +185,27 @@ height = 180
 
 
 # define the function for the captcha control
+_OFF = {"0", "false", "no", "off"}
+
+
+def captcha_enabled(settings: dict | None = None, environ=None) -> bool:
+    """Whether this deployment asks visitors for the captcha.
+
+    On by default. ``"captcha": {"enabled": false}`` in settings.json turns it
+    off for a build, and the environment variable ``CAPTCHA_ENABLED`` (``false``,
+    ``0``, ``no`` or ``off``; anything else means on) overrides the setting per
+    deployment, so one instance of an image (a demo site) can run without it
+    while every other instance keeps it. It turns off the whole deployment's
+    captcha, for every visitor alike; the consent banner stays.
+    """
+    environ = os.environ if environ is None else environ
+    value = environ.get("CAPTCHA_ENABLED")
+    if value is not None and value.strip() != "":
+        return value.strip().lower() not in _OFF
+    captcha = (settings or {}).get("captcha") or {}
+    return bool(captcha.get("enabled", True))
+
+
 def captcha_control(privacy_policy_url: str = ""):
     """
     Control and verification of a CAPTCHA to ensure the user is not a robot.
@@ -230,6 +250,11 @@ def captcha_control(privacy_policy_url: str = ""):
                     # Consent choice was made
                     st.rerun()
 
+        if not captcha_enabled(st.session_state.settings):
+            # This deployment runs without a captcha (settings or CAPTCHA_ENABLED)
+            st.session_state["controllo"] = True
+            return
+
         st.title("Make sure you are not a robot🤖")
 
         # define the session state for control if the captcha is correct
@@ -247,6 +272,10 @@ def captcha_control(privacy_policy_url: str = ""):
             st.info(
                 "Please enter the captcha as text. Note: If your captcha is not accepted, you might need to disable your ad blocker."
             )
+            # Only for a captcha that is shown: importing it took 0.4 to 1 s of
+            # every first page, local apps included, which never show one
+            from captcha.image import ImageCaptcha
+
             image = ImageCaptcha(width=width, height=height)
             data = image.generate(st.session_state["Captcha"])
             st.image(data)
