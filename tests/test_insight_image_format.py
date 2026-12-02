@@ -1,10 +1,10 @@
 """OpenMS-Insight image downloads follow the sidebar's "image export format".
 
-page_setup() hands the selectbox value to openms_insight.set_image_format(),
-which keeps it in the session's state for every Insight component the page
-draws. The call is skipped without error when openms-insight is missing or is
-a release without set_image_format; those cases replace the package with a
-stand-in in ``sys.modules`` that monkeypatch restores after each test.
+page_setup() hands the selectbox value to openms_insight.set_image_format().
+The installed openms-insight is replaced
+here by a fake module in ``sys.modules`` (restored by monkeypatch after each
+test), and the call must be a no-op when the package is missing or is a
+release without set_image_format.
 """
 
 import json
@@ -18,7 +18,13 @@ from streamlit.testing.v1 import AppTest
 
 ROOT = Path(__file__).resolve().parents[1]  # AppTest resolves relative paths against the caller from Streamlit 1.55 on
 
-PAGE = str(ROOT / "content" / "user_guide.py")
+PAGE = str(ROOT / "content" / "file_upload.py")
+
+# The example app's upload page. An app that replaced the example has no such
+# page and gets this test through the template sync, so it is skipped there.
+pytestmark = pytest.mark.skipif(
+    not Path(PAGE).exists(), reason="the example app's upload page is not part of this app"
+)
 
 
 @pytest.fixture
@@ -27,21 +33,25 @@ def app(tmp_path):
     with open("settings.json", "r", encoding="utf-8") as f:
         at.session_state.settings = json.load(f)
     at.session_state.settings["test"] = True
-    # Keep the workspace this test creates out of the real workspaces folder.
+    # Keep the workspace this test writes out of the real workspaces folder.
     at.session_state.settings["workspaces_dir"] = str(tmp_path)
     at.secrets["workspace"] = "test"
     return at
 
 
-def test_sidebar_format_reaches_insight(app):
-    image_format = pytest.importorskip("openms_insight.core.image_format")
+def test_sidebar_format_reaches_insight(app, monkeypatch):
+    calls = []
+    fake = types.ModuleType("openms_insight")
+    fake.set_image_format = calls.append
+    monkeypatch.setitem(sys.modules, "openms_insight", fake)
+
     app.run(timeout=60)
     assert not app.exception
-    assert app.session_state[image_format._SESSION_KEY] == "svg"
+    assert calls and calls[-1] == app.session_state["image-format"] == "svg"
 
     app.selectbox(key="image-format").set_value("png").run(timeout=60)
     assert not app.exception
-    assert app.session_state[image_format._SESSION_KEY] == "png"
+    assert calls[-1] == "png"
 
 
 def test_insight_release_without_setting(app, monkeypatch):

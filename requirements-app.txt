@@ -5,10 +5,8 @@ scipy>=1.15
 mygene>=3.2
 polars>=1.0.0,<3  # 2.0 removed APIs the parsers use (e.g. LazyFrame.with_row_count)
 
-# The viewers' components (tables, heatmaps, spectra, sequence view).
-# Its dependencies are listed in this file too; mygene and plotly are its
-# `analysis` extra (GO enrichment).
-openms-insight==0.7.10
+# openms-insight (the viewers' components) is pinned by the template's
+# requirements.txt; mygene above is its `analysis` extra (GO enrichment).
 scikit-learn>=1.0
 
 # JSON tree editor of the FLASHIda Method dialog (src/render/ida_runs.py)
