@@ -130,7 +130,7 @@ def parseTnT(
         }
     )
     protein_df['description'] = protein_df['description'].apply(
-        lambda x: x[:50] + '...' if len(x) > 50 else x
+        lambda x: str(x)[:50] + '...' if len(str(x)) > 50 else str(x)
     )
     # Not every FLASHTnT version or setting writes these columns
     for column in ['ModCount', 'ModMass', 'ModStart', 'ModEnd', 'ModID']:
