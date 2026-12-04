@@ -571,5 +571,6 @@ jobs:
     permissions:
       contents: read
       packages: write
+      pull-requests: read
     uses: ./.github/workflows/build-and-test.yml
     secrets: inherit
