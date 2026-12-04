@@ -1,0 +1,35 @@
+# One-off, on this branch only: attach the installers that run RUN_ID built
+# (release commit + the permission fix) to the release TAG.
+name: Attach release installers
+on:
+  push:
+    branches: [claude/project-thread-ns3ksk]
+    paths: [.github/workflows/attach-release-installers.yml]
+permissions:
+  contents: write
+  actions: read
+env:
+  RUN_ID: "47335027786"
+  TAG: 2.0.0-alpha.17
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: OpenMS-App-*
+          merge-multiple: true
+          path: dist
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: OpenMS-Tools
+          path: dist
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          gh release upload "$TAG" dist/* --clobber -R "$GITHUB_REPOSITORY"
