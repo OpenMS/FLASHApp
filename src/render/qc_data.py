@@ -165,6 +165,116 @@ def fragment_error_over_time(file_manager, dataset_id):
     )
 
 
+# -- Shift localization ---------------------------------------------------------
+
+def _numbers(value, cast=float):
+    """``;``-separated values of a FLASHTnT modification column (or one number)."""
+    if value is None:
+        return []
+    parts = [value] if isinstance(value, (int, float)) else str(value).split(';')
+    out = []
+    for part in parts:
+        try:
+            number = float(part)
+        except (TypeError, ValueError):
+            out.append(None)
+            continue
+        out.append(None if np.isnan(number) else cast(number))
+    return out
+
+
+def unexplained_windows(hit):
+    """The (first, last) database residues, 0-based, of every mass shift of a
+    PrSM the search did not name (``ModVariable`` 0): variable modifications
+    such as an N-terminal acetylation and fixed modifications are left out.
+    Without ``ModVariable`` every reported shift counts."""
+    masses = _numbers(hit.get('ModMass'))
+    starts = _numbers(hit.get('ModStart'), int)
+    ends = _numbers(hit.get('ModEnd'), int)
+    variable = _numbers(hit.get('ModVariable'))
+    windows = []
+    for i, mass in enumerate(masses):
+        if mass is None or i >= len(starts) or starts[i] is None:
+            continue
+        if i < len(variable) and variable[i] is not None and variable[i] != 0:
+            continue
+        end = ends[i] if i < len(ends) and ends[i] is not None else starts[i]
+        windows.append((starts[i] - 1, end - 1))
+    return windows
+
+
+def fragment_spans(entry, tolerance, ion_types):
+    """The database residues (first, last; 0-based) every observed fragment of
+    one proteoform covers: FLASHAnnotator's envelopes where the results have
+    them, else the fragments the sequence view matches."""
+    annotated = entry.get('annotated_fragments')
+    if annotated:
+        return [(f['start'], f['end']) for f in annotated
+                if f.get('start') is not None and f.get('end') is not None]
+    entry.setdefault('proteoform_start', entry.get('start_position'))
+    entry.setdefault('proteoform_end', entry.get('end_position'))
+    start = max(int(entry.get('proteoform_start') or 0), 0)
+    end = entry.get('proteoform_end')
+    end = int(end) if end is not None and end >= 0 else len(entry.get('sequence') or []) - 1
+    spans = []
+    for row in validation_data.match_fragments(entry, entry.get('MonoMass'), tolerance, ion_types):
+        if row['ion_type'] in validation_data.PREFIX_IONS:
+            spans.append((start, row['residue']))
+        else:
+            spans.append((row['residue'], end))
+    return spans
+
+
+def holds_window(spans, windows):
+    """Whether one fragment covers a whole window of a shift."""
+    return any(lo <= first and hi >= last for first, last in windows for lo, hi in spans)
+
+
+def shift_localization_counts(file_manager, dataset_id, q_threshold=0.01):
+    """The steps from a run's fragmentation spectra to mass shifts an observed
+    fragment ion holds whole: ``ms2`` spectra, those ``identified`` (best hit
+    within the q-value threshold, or every best hit when FLASHTnT estimated no
+    q-values), the identified ones whose hit carries a shift the search did
+    not name (``shifted``) and those where one matched fragment covers the
+    whole window of such a shift (``held``)."""
+    ms2 = insight_data.scan_table(file_manager, dataset_id).filter(
+        pl.col('MSLevel') == 2).select(pl.len()).collect().item()
+    counts = {'ms2': int(ms2), 'identified': 0, 'shifted': 0, 'held': 0}
+    if insight_data.result_path(file_manager, dataset_id, 'protein_dfs') is None:
+        return counts
+    hits = insight_data.proteins(file_manager, dataset_id).filter(pl.col('is_best')).collect()
+    if 'ProteoformLevelQvalue' in hits.columns:
+        q = hits['ProteoformLevelQvalue'].cast(pl.Float64, strict=False)
+        if (q >= 0).any():
+            hits = hits.filter(((q >= 0) & (q <= q_threshold)).fill_null(False))
+    # One identification per spectrum
+    hits = hits.unique('scan_idx', keep='first', maintain_order=True)
+    counts['identified'] = hits.height
+    windows = {}
+    for hit in hits.iter_rows(named=True):
+        found = unexplained_windows(hit)
+        if found:
+            windows[hit['index']] = found
+    counts['shifted'] = len(windows)
+    if not windows or insight_data.result_path(file_manager, dataset_id, 'sequence_data') is None:
+        return counts
+    settings = {}
+    if insight_data.result_path(file_manager, dataset_id, 'settings') is not None:
+        settings = file_manager.get_results(dataset_id, ['settings'])['settings'] or {}
+    tolerance = float(settings.get('tolerance') or 10.0)
+    ion_types = [i for i in (settings.get('ion_types') or ['b', 'c', 'y', 'z'])
+                 if i in validation_data.PREFIX_IONS + validation_data.SUFFIX_IONS]
+    sequences = insight_data.proteoform_sequences(file_manager, dataset_id).filter(
+        pl.col('proteoform_index').is_in(list(windows))).collect()
+    held = set()
+    for entry in sequences.iter_rows(named=True):
+        index = entry['proteoform_index']
+        if index not in held and holds_window(fragment_spans(entry, tolerance, ion_types), windows[index]):
+            held.add(index)
+    counts['held'] = len(held)
+    return counts
+
+
 CHROMATOGRAM_SERIES = {
     'tic': 'TIC (raw)',
     'bpc': 'Base peak (raw)',

@@ -58,7 +58,7 @@ from src.viz.features import (
 from src.viz.identification import (
     _hierarchy, fragment_errors, identification_qc, mass_shift_histogram, mass_shift_table, prsm_mass_table,
     prsm_table, proteoform_heatmap, proteoform_prsms, proteoforms, protein_groups, score_distribution,
-    sequence_view, structure_view, tag_table,
+    sequence_view, shift_localization, structure_view, tag_table,
 )
 from src.viz.quantification import reporter_ions, reporter_table
 
@@ -373,6 +373,24 @@ def _id_score_plot(comp_name, file_manager, dataset_id):
         kinds = data.select(pl.col('kind').n_unique()).collect().item()
         return dict(data=data, **score_distribution.settings(kinds, **_svg('identification-scores')))
     return _component(SeriesPlot, comp_name, file_manager, dataset_id, ['protein_dfs'], build)
+
+
+def _shift_localization_plot(comp_name, file_manager, dataset_id):
+    """Of the run's MS2 spectra: the share identified at 1 % FDR, the share
+    whose hit carries a mass shift placed only on a window of residues, and
+    the share where one observed fragment ion holds such a window whole."""
+    def build():
+        counts = qc_data.shift_localization_counts(file_manager, dataset_id)
+        table = shift_localization.step_table(pl.DataFrame([{
+            'group': file_manager.get_display_name(dataset_id) or dataset_id,
+            'run': file_manager.get_display_name(dataset_id) or dataset_id, **counts,
+        }]))
+        return shift_localization.settings(table, **_svg('shift-localization'))
+    return _component(
+        SeriesPlot, comp_name, file_manager, dataset_id,
+        ['protein_dfs', 'scan_table', 'sequence_data', 'sequence_view', 'settings'], build,
+        required=['protein_dfs', 'scan_table'],
+    )
 
 
 # Ion type colours of the fragment error plot: prefix ions blue, suffix ions red
@@ -1197,6 +1215,8 @@ def _draw_cell(comp_name, file_manager, dataset_id, tool, state_manager, key, on
         # cell of its own next to it
         leading = [] if 'id_fdr_plot' in row else [
             lambda: _id_score_plot('id_fdr_plot', file_manager, dataset_id)]
+        leading.append(lambda: _shift_localization_plot(
+            f'qc_shift_localization-{tool}', file_manager, dataset_id))
         _render_qc(ID_QC_PLOTS, file_manager, dataset_id, tool, state_manager, key, per_row,
                    leading=leading)
         return
