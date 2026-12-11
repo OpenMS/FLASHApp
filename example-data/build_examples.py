@@ -324,7 +324,7 @@ def main():
             if comparison is not None:
                 rename(cache, comparison, *example['comparison'])
                 # The comparison names the runs it was made from by their new ids
-                file_manager = FileManager(workspace / 'flashtnt', cache)
+                file_manager = FileManager(workspace / 'flashtnt', cache_path=cache)
                 new_ids = {old: entry[0] for old, entry in zip(run_ids, example['runs']) if entry}
                 manifest = file_manager.get_results(example['comparison'][0], ['quant_manifest'])['quant_manifest']
                 sources = manifest.get('sources', {})

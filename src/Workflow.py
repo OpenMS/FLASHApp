@@ -15,6 +15,7 @@ from src import analysis, sample_type
 from src.quant import isobaric
 from src.parse.tnt import parseTnT
 from src.parse.deconv import parseDeconv
+from src.parse.tolerance import deconvolved_tolerance
 from src.quant.run import (
     CONSENSUS_EXCLUDE, SETTINGS_KEY, compare_isobaric, compare_runs, design_of, reusable_runs, run_name,
     run_record,
@@ -80,6 +81,19 @@ EXAMPLE_DATABASE = 'example-data/workspaces/default/flashtnt/input-files/fasta-f
 def _sample_type_recommendation(paths, converted_dir, mtimes):
     """Cached per file set; `mtimes` makes a replaced file count again."""
     return sample_type.recommend(list(paths), converted_dir)
+
+
+def annotator_tolerance(annotator_params, deconv_mzml):
+    """The fragment tolerance (ppm) to pass to FLASHAnnotator, or None to keep
+    its own. A tolerance set on the page (> 0) is kept; otherwise (-1, the
+    tool's default) FLASHAnnotator gets the MS2 tolerance the run was
+    deconvolved with, as FLASHTnT uses it, since the PrSM table does not carry it."""
+    try:
+        if float(annotator_params.get('algorithm:tol', -1)) > 0:
+            return None
+    except (TypeError, ValueError):
+        pass
+    return deconvolved_tolerance(deconv_mzml)
 
 
 def has_decoys(fasta_path, prefix='DECOY_'):
@@ -628,6 +642,13 @@ class TopDownWorkflow(WorkflowManager):
         ion_types = self.executor.parameter_manager.get_merged_params('FLASHTnT').get('ion_type', ['b', 'y'])
         if isinstance(ion_types, str):
             ion_types = ion_types.split('\n')
+        annotator_params = {'ion_type': ion_types}
+        tol = annotator_tolerance(
+            self.executor.parameter_manager.get_merged_params('FLASHAnnotator'), out_deconv
+        )
+        if tol is not None:
+            annotator_params['algorithm:tol'] = tol
+            self.logger.log(f"FLASHAnnotator matches fragments within {tol:g} ppm, the MS2 tolerance of the deconvolution.")
         if not self.executor.run_topp(
             'FLASHAnnotator',
             input_output={
@@ -635,7 +656,7 @@ class TopDownWorkflow(WorkflowManager):
                 'out': [join(folder_path, 'annotated.tsv')],
                 'out_annotation': [join(folder_path, 'fragments.tsv')],
             },
-            custom_params={'ion_type': ion_types},
+            custom_params=annotator_params,
         ):
             raise RuntimeError(f'FLASHAnnotator failed for {current_base}.')
 
