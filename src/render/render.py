@@ -72,6 +72,8 @@ def _code_version():
         __file__, insight_data.__file__, validation_data.__file__, qc_data.__file__,
         hierarchy_data.__file__, prsm_data.__file__, go_terms.__file__, mass_shifts.__file__,
         str(Path(__file__).with_name('quant_cells.py')),
+        str(Path(__file__).with_name('stoichiometry.py')),
+        str(Path(__file__).with_name('stoichiometry_view.py')),
         # The library panels the cells are configured with
         *sorted(str(f) for f in Path(__file__).parents[1].joinpath('viz').rglob('*.py')),
     ):
@@ -1142,6 +1144,70 @@ def _render_mass_shifts(file_manager, dataset_id, state_manager, key):
                 height=mass_shift_table.height(groups.height, TABLE_HEIGHT))
 
 
+def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
+    """Oligomeric state of the native complex behind each identified
+    spectrum: the subunit mass FLASHTnT identified against the ion isolated
+    for MS2. A table of every spectrum (clicking one picks its PrSM, as the
+    protein table does) and, for the picked PrSM, how far each number of
+    subunits is from the ion compared with the isolation window."""
+    from src.render import stoichiometry, stoichiometry_view
+
+    mzml = None
+    for name_tag in ('out_deconv_mzML', 'anno_annotated_mzML'):
+        mzml = insight_data.result_path(file_manager, dataset_id, name_tag)
+        if mzml is not None:
+            break
+    if mzml is None or insight_data.result_path(file_manager, dataset_id, 'protein_dfs') is None:
+        st.info('This dataset has no data for this view (precursors or identifications).')
+        return
+    windows = _isolation_windows(str(mzml), mzml.stat().st_mtime)
+    table = stoichiometry.summary(hierarchy_data.prsms(file_manager, dataset_id), windows)
+    if not table.height:
+        st.info('No identified spectrum of this run has an isolated precursor ion.')
+        return
+    picked = state_manager.get_selection('protein')
+    rows = table.filter(pl.col('index') == picked) if picked is not None else table.head(0)
+    row = (rows if rows.height else table.sort('Scan')).row(0, named=True)
+    found = stoichiometry.candidates(row['precursor_mz'], row['subunit_mass'], row['half_width'])
+    charge = windows.get(row['Scan'], (0, 0, 0))[2]
+    pick = stoichiometry.best(found, charge)
+    label = f"Scan {row['Scan']}, {row['accession'].split('|')[-1]}"
+    if pick is not None:
+        st.metric(f"{label}: oligomeric state", f'{stoichiometry.name(pick.subunits)} ({pick.subunits})')
+    elif row['found']:
+        st.metric(f"{label}: subunits that fit", row['found'],
+                  help='These complexes fit the same isolated m/z at different charges '
+                       '(n subunits at charge z, 2n at 2z). The charge of the ion decides '
+                       'between them; hover a bar for the charge a native complex of that '
+                       'size typically carries.')
+    else:
+        st.metric(f"{label}: oligomeric state", 'None fits',
+                  help='No number of subunits puts a complex inside the isolation window.')
+    from src.common.common import follow_app_theme
+    dark = getattr(getattr(st.context, 'theme', None), 'type', None) == 'dark'
+    fig = follow_app_theme(stoichiometry_view.figure(
+        found, row['subunit_mass'], row['precursor_mz'], row['half_width'], charge, dark=dark))
+    st.plotly_chart(fig, use_container_width=True, key=f'{key}_bars',
+                    config={'displaylogo': False})
+    st.caption('Bars: how far a complex of n subunits, at the charge that puts it closest, is from '
+               'the isolated ion (signed \u0394 on top). Tick: the isolation window at that charge. '
+               'Blue bars fit the ion.')
+    if table.height > 1:
+        oligomers = _component(
+            Table, 'stoichiometry_table', file_manager, dataset_id, ['protein_dfs'],
+            lambda: dict(data=table.lazy(), **stoichiometry_view.table_settings()),
+            extra=str(mzml.stat().st_mtime),
+        )
+        oligomers(key=f'{key}_table', state_manager=state_manager,
+                  height=stoichiometry_view.table_height(table.height, TABLE_HEIGHT))
+
+
+@lru_cache(maxsize=16)
+def _isolation_windows(path, mtime):
+    from src.render import stoichiometry
+    return stoichiometry.isolation_windows(path)
+
+
 INSPECT_LABEL = 'Inspect this spectrum in Match fragments'
 
 
@@ -1202,6 +1268,9 @@ def _draw_cell(comp_name, file_manager, dataset_id, tool, state_manager, key, on
         return
     if comp_name == 'mass_shifts':
         _render_mass_shifts(file_manager, dataset_id, state_manager, key)
+        return
+    if comp_name == 'stoichiometry':
+        _render_stoichiometry(file_manager, dataset_id, state_manager, key)
         return
     if comp_name == 'go_enrichment':
         from src.render import go_view

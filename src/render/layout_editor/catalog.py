@@ -62,6 +62,7 @@ TNT_COMPONENTS = [
     {'name': 'id_qc', 'label': 'Identification QC (scores, IDs over time, coverage, fragment error)', 'group': 'Quality control'},
     {'name': 'proteoform_heatmap', 'label': 'Proteoform heatmap (PrSMs by RT and mass)', 'group': 'Heatmaps'},
     {'name': 'mass_shifts', 'label': 'Mass shifts (modifications of the proteoforms)', 'group': 'Spectra & plots'},
+    {'name': 'stoichiometry', 'label': 'Oligomeric state (subunits in the native ion)', 'group': 'Spectra & plots'},
     {'name': 'go_enrichment', 'label': 'GO enrichment of the selected proteins', 'group': 'Functional analysis',
      'requires': ['protein_table', 'protein_group_table', 'proteoform_table', 'proteoform_prsm_table', 'proteoform_heatmap'],
      'requires_label': 'a protein, proteoform or PrSM table, or the proteoform heatmap'},
@@ -111,7 +112,7 @@ _GROUPS = {
         'protein_table', 'protein_group_table', 'proteoform_table', 'proteoform_prsm_table',
         'prsm_mass_table', 'tag_table', 'sequence_view', 'internal_fragment_map', 'structure_view',
         'combined_spectrum', 'proteoform_heatmap', 'id_fdr_plot', 'fragment_error_plot', 'mass_shifts',
-        'id_qc', 'go_enrichment',
+        'stoichiometry', 'id_qc', 'go_enrichment',
         'quant_id_counts', 'quant_id_frequency', 'quant_id_overlap', 'quant_id_table', 'quant_id_prsms',
         'quant_prsm_sequence', 'quant_prsm_spectrum',
     ],
@@ -165,8 +166,8 @@ DECONV_DEFAULT_LAYOUT = [['ms1_deconv_heat_map'], ['scan_table', 'mass_table'],
 # identifications, browsed protein by protein.
 # The raw and the deconvolved spectrum below the sequence view show the
 # fragment ions it matched.
-TNT_NATIVE_LAYOUT = [['protein_table'], ['sequence_view'], ['anno_spectrum', 'deconv_spectrum'],
-                     ['structure_view'], ['tag_table'], ['combined_spectrum']]
+TNT_NATIVE_LAYOUT = [['protein_table'], ['stoichiometry', 'structure_view'], ['sequence_view'],
+                     ['anno_spectrum', 'deconv_spectrum'], ['tag_table'], ['combined_spectrum']]
 TNT_LYSATE_LAYOUT = [
     # Two tables per row: three side by side left each too narrow to read
     ['protein_group_table', 'proteoform_table'],
