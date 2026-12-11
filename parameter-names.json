@@ -61,7 +61,10 @@
         "native": "Native or targeted sample",
         "decoy_precursor": "Decoy precursor masses",
         "chimeric_rounds": "Chimeric spectrum search rounds",
-        "raw:tol": "Raw spectrum tolerance (ppm)",
+        "raw:tol": {
+            "name": "Raw spectrum tolerance (ppm)",
+            "help": "Tolerance for matching fragment isotope peaks on the raw spectrum. -1 (default): the MS2 tolerance of the deconvolution, so deconvolution, search and annotation use one tolerance. A positive value overrides it."
+        },
         "tag:min_length": "Minimum tag length",
         "tag:max_length": "Maximum tag length",
         "ex:var_mod_file": "Variable modifications file (TopPIC format)"
@@ -69,7 +72,10 @@
     "FLASHAnnotator": {
         "algorithm": "Annotation",
         "precursor_charge": "Precursor charge",
-        "algorithm:tol": "Fragment tolerance (ppm)",
+        "algorithm:tol": {
+            "name": "Fragment tolerance (ppm)",
+            "help": "Tolerance for matching fragment isotope peaks. -1 (default): the MS2 tolerance the run was deconvolved with (Mass tolerance on the Deconvolution tab, or the one determined from the data). A positive value overrides it."
+        },
         "algorithm:calibrate": "Recalibrate m/z",
         "algorithm:calibration_tol": "Calibration tolerance (ppm)",
         "algorithm:min_peaks": "Minimum isotope peaks",
