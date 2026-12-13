@@ -135,10 +135,34 @@ EDIT_IDENTIFIER = 'sequence_edit'
 # with an openms-insight release without it
 FRAGMENT_MATCHES_IDENTIFIER = 'fragment_matches'
 FRAGMENT_MARKS = hasattr(DeconvolvedSpectrum, 'set_fragment_matches_identifier')
+# The annotation editor of a spectrum in full screen saves its annotations in
+# the workspace; left out with an openms-insight release without it
+try:
+    from openms_insight.core.annotations import AnnotationStore
+except ImportError:  # pragma: no cover - older openms-insight
+    AnnotationStore = None
 # openms-insight releases whose LinePlot marks labelled x positions (x_markers)
 X_MARKERS = 'x_markers' in inspect.signature(LinePlot.__init__).parameters
 # Reporter ions of neighbouring TMT channels are 0.0063 m/z apart
 REPORTER_TOLERANCE = reporter_ions.TOLERANCE
+
+
+def annotation_folder(workspace, dataset_id):
+    """Where the annotations drawn on a dataset's spectra are saved."""
+    return Path(workspace, 'annotations', str(dataset_id))
+
+
+def _annotation_editor(component, dataset_id, scope):
+    """Give a spectrum the annotation editor, saved in the workspace."""
+    if AnnotationStore is None or not hasattr(component, 'set_annotation_store'):
+        return
+    workspace = st.session_state.get('workspace')
+    if not workspace:
+        return
+    component.set_annotation_store(
+        AnnotationStore(annotation_folder(workspace, dataset_id)), scope=scope,
+        not_kept=[FRAGMENT_MATCHES_IDENTIFIER],
+    )
 
 
 def reporter_plot_args(channels, mzs, markers=X_MARKERS):
@@ -828,6 +852,7 @@ def _build(comp_name, file_manager, dataset_id, tool, state_manager):
         # The fragment ions the sequence view matched on this spectrum
         if FRAGMENT_MARKS:
             component.set_fragment_matches_identifier(FRAGMENT_MATCHES_IDENTIFIER)
+        _annotation_editor(component, ds, view)
         # The raw peaks of the selected mass get its theoretical isotope envelope
         if view in ('annotated', 'ladder') and hasattr(component, 'set_envelope'):
             mass = state_manager.get_selection('mass')
@@ -871,6 +896,7 @@ def _build(comp_name, file_manager, dataset_id, tool, state_manager):
                 fm, ds, state_manager.get_selection(scan_identifier),
             )
             component.set_isolation_window(*(window or (None, None, None)))
+        _annotation_editor(component, ds, 'survey')
         return component, {}
 
     if comp_name == '3D_SN_plot':
