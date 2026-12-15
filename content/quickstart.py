@@ -1,12 +1,41 @@
+from html import escape
+
 import streamlit as st
 
 from src.common.common import page_setup, themed_asset, v_space
 from src.common.contributors import render_contributors
 from src.common.installers import render_installer_buttons
 
-page_setup(page="main")
+try:  # from the template; an older one does not list the command line tools
+    from src.common.installers import TOOL_PLATFORMS, find_tool_installers
+except ImportError:  # pragma: no cover
+    TOOL_PLATFORMS, find_tool_installers = [], dict
 
+page_setup(page="main", captcha=False)
+
+# Where the command line tools are offered while the latest release has none of its own.
 CLI_TOOLS_URL = "https://abibuilder.cs.uni-tuebingen.de/archive/openms/OpenMSInstaller/experimental/FVdeploy/"
+
+
+def cli_tools_line() -> str:
+    """The line offering the FLASH* command line tools: the installers attached to
+    the latest release, one link per platform, else the OpenMS download folder."""
+    found = find_tool_installers()
+    links = [
+        f'<a href="{escape(found[key])}" title="{escape(help_text)}">{label}</a>'
+        for key, label, _, help_text in TOOL_PLATFORMS
+        if key in found
+    ]
+    if links:
+        return (
+            "Prefer scripting? Get the FLASH* command line tools FLASHApp runs "
+            "(FLASHDeconv, FLASHTnT and more, as part of OpenMS) for "
+            + " · ".join(links) + "."
+        )
+    return (
+        f'Prefer scripting? Get the <a href="{CLI_TOOLS_URL}" target="_blank">FLASH* '
+        "command line tools</a> (FLASHDeconv, FLASHTnT and more, as part of OpenMS)."
+    )
 
 
 def render_download_section():
@@ -30,9 +59,7 @@ def render_download_section():
             st.caption("The desktop app of the latest release cannot be listed right now. "
                        "See the [releases](https://github.com/OpenMS/FLASHApp/releases).")
         st.markdown(
-            f'<div class="fa-downloads-cli">Prefer scripting? Get the '
-            f'<a href="{CLI_TOOLS_URL}" target="_blank">FLASH* command line tools</a> '
-            f'(FLASHDeconv, FLASHTnT and more, as part of OpenMS).</div>',
+            f'<div class="fa-downloads-cli">{cli_tools_line()}</div>',
             unsafe_allow_html=True,
         )
     st.markdown(
@@ -455,22 +482,22 @@ def render_whats_new():
         st.markdown(
             """
             <div class="whats-new">
-                <h3>✨ What's new in FLASHApp 2.0 (alpha 11)</h3>
+                <h3>✨ What's new in FLASHApp 2.0 (alpha 13)</h3>
                 <div class="whats-new-columns">
                     <div>
-                        <h4>Explore results your way</h4>
+                        <h4>Compare runs</h4>
                         <ul>
-                            <li>Switch between ready-made views or make your own; each keeps its zoom and selection.</li>
-                            <li>Compare runs in Quantification, Identification and QC views, with the QC of a label-free or TMT/iTRAQ comparison.</li>
-                            <li>New: 3D MS1 map, precursor spectrum, isotope envelope and mass shifts of identified proteoforms.</li>
+                            <li>In the online app, comparing runs responds several times faster: selecting, sorting and switching views no longer wait on repeated reads of stored results.</li>
+                            <li>Comparison and GO enrichment plots are drawn as interactive bar and box plots, linked to the rest of the view.</li>
+                            <li>Imports from PRIDE are faster.</li>
                         </ul>
                     </div>
                     <div>
-                        <h4>Sequences and identifications</h4>
+                        <h4>FLASHIda acquisition (developer feature)</h4>
                         <ul>
-                            <li>Edit an identified proteoform, paste or copy ProForma, and pick variable modifications from a library.</li>
-                            <li>Matched fragment ions are marked on the raw and deconvolved spectra.</li>
-                            <li>Add identification to a deconvolved run without deconvolving it again, or match a mass list against a sequence.</li>
+                            <li>Single run: steer a raw file the instrument is already writing.</li>
+                            <li>Reorder runs, insert washes, QC standards and blanks, copy and duplicate methods, and a notice for ETD methods.</li>
+                            <li>A status file Windows will not replace no longer stops the acquisition.</li>
                         </ul>
                     </div>
                 </div>

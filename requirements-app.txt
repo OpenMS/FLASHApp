@@ -1,0 +1,13 @@
+# FLASHApp's own Python dependencies, installed together with the
+# template-owned requirements.txt (Dockerfiles, desktop apps, CI).
+scipy>=1.15
+# GO terms of the selected proteins (Viewer: GO enrichment)
+mygene>=3.2
+polars>=1.0.0,<3  # 2.0 removed APIs the parsers use (e.g. LazyFrame.with_row_count)
+
+# openms-insight (the viewers' components) is pinned by the template's
+# requirements.txt; mygene above is its `analysis` extra (GO enrichment).
+scikit-learn>=1.0
+
+# JSON tree editor of the FLASHIda Method dialog (src/render/ida_runs.py)
+streamlit-extras==1.6.0
