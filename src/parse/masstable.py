@@ -396,9 +396,22 @@ def parseFLASHDeconvOutput(annotated, deconvolved, file_manager, dataset_id,
     return tol_by_idx[max(tol_by_idx)] if tol_by_idx else 0.0
 
 
+# Text columns of FLASHTnT's tag and proteoform tables. They are read as
+# written: a FASTA header with an accession only gives an empty description,
+# which stays '' (pandas would make it NaN, a float), and an accession such as
+# 'NA' or 'null' stays that text.
+FLASHTNT_TEXT_COLUMNS = ('ProteinAccession', 'ProteinDescription')
+
+
+def read_flashtnt_table(path_or_buffer):
+    """A FLASHTnT (or FLASHAnnotator) TSV, its text columns as strings."""
+    return pd.read_csv(
+        path_or_buffer, sep='\t', converters={c: str for c in FLASHTNT_TEXT_COLUMNS}
+    )
+
+
 def parseFLASHTaggerOutput(tags, proteins):
-    # db = get_sequences(FastaFile.read(db), ProteinSequence)
-    return pd.read_csv(tags, sep='\t'), pd.read_csv(proteins, sep='\t')
+    return read_flashtnt_table(tags), read_flashtnt_table(proteins)
 
 
 def getSpectraTableDF(deconv_df: pd.DataFrame):
