@@ -27,7 +27,11 @@ ALPHAFOLD_ENTRY = 'https://alphafold.ebi.ac.uk/entry/{accession}'
 ALPHAFOLD_HOST = 'alphafold.ebi.ac.uk'
 # PDB entries mapped to a UniProt accession, best first (PDBe SIFTS)
 PDBE_BEST = 'https://www.ebi.ac.uk/pdbe/api/mappings/best_structures/{accession}'
-# One chain of an entry, its first model, as mmCIF
+# An entry as mmCIF, its first model: the biological assembly (every chain of the
+# complex, symmetry copies included), else the deposited entry, else one chain
+PDBE_ASSEMBLY = ('https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/assembly'
+                 '?name=1&model_nums=1&encoding=cif')
+PDBE_FULL = 'https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/full?model_nums=1&encoding=cif'
 PDBE_CHAIN = ('https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/atoms'
               '?auth_asym_id={chain}&model_nums=1&encoding=cif')
 PDBE_ENTRY = 'https://www.ebi.ac.uk/pdbe/entry/pdb/{pdb}'
@@ -241,13 +245,57 @@ def fetch_pdb_entries(accession: str, session=None):
     return entries
 
 
-def fetch_pdb_chain(pdb_id: str, chain: str, session=None):
-    """mmCIF text (bytes) of one chain of a PDB entry, its first model."""
+def _cif_chains(data):
+    """auth_asym_id of the ATOM records of an mmCIF file (a set, empty if unreadable)."""
+    columns, chains = [], set()
+    for line in data.decode(errors='replace').splitlines():
+        if line.startswith('_atom_site.'):
+            columns.append(line.strip()[len('_atom_site.'):])
+        elif line.startswith('ATOM') and 'auth_asym_id' in columns:
+            fields = line.split()
+            if len(fields) == len(columns):
+                chains.add(fields[columns.index('auth_asym_id')])
+    return chains
+
+
+def _holds_chain(data, chain):
+    chains = _cif_chains(data)
+    # A file whose columns cannot be read is trusted; an assembly names copies 'A_2'
+    return not chains or chain in chains
+
+
+# What each download holds, for the label of the structure shown
+PDB_FILES = (
+    (PDBE_ASSEMBLY, 'biological assembly'),
+    (PDBE_FULL, 'whole entry'),
+    (PDBE_CHAIN, None),
+)
+
+
+def fetch_pdb_structure(pdb_id: str, chain: str, session=None):
+    """(mmCIF bytes, what it holds) of a PDB entry with every chain, its first model.
+
+    The biological assembly is tried first, then the deposited entry, then the one
+    chain alone (an entry too large to show whole). A file without the protein's
+    chain is passed over."""
     session = session or requests.Session()
-    data = _get(session, PDBE_CHAIN.format(pdb=pdb_id, chain=chain))
-    if structure_format('chain.cif', data) != 'cif' or b'ATOM' not in data:
-        raise LookupError('no atoms for this chain')
-    return data
+    error = None
+    for url, what in PDB_FILES:
+        try:
+            data = _get(session, url.format(pdb=pdb_id, chain=chain))
+        except (requests.ConnectionError, requests.Timeout):
+            raise
+        except (requests.RequestException, ValueError) as caught:
+            error = caught
+            continue
+        if structure_format('entry.cif', data) != 'cif' or b'ATOM' not in data:
+            error = LookupError('no atoms in this entry')
+            continue
+        if what is not None and not _holds_chain(data, chain):
+            error = LookupError(f'chain {chain} is not in the {what}')
+            continue
+        return data, what
+    raise error
 
 
 def pdb_source(entry):
@@ -255,8 +303,8 @@ def pdb_source(entry):
 
 
 def pdb_key(key, entry):
-    """Store key of a downloaded PDB chain."""
-    return f"{key}.pdb-{entry['pdb_id']}-{entry['chain']}"
+    """Store key of a downloaded PDB entry (with all its chains)."""
+    return f"{key}.pdb-{entry['pdb_id']}-{entry['chain']}-all"
 
 
 def _pdb_label(entry):
@@ -347,6 +395,8 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
     def show(source, found):
         path, meta = found
         label = next((s['label'] for s in sources if s['id'] == source), meta.get('name'))
+        if source.startswith('pdb:') and meta.get('name'):
+            label = meta['name']
         if source == 'alphafold':
             label = f"AlphaFold DB model {meta.get('name') or key}"
         return {
@@ -373,11 +423,12 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
         if found is not None or not online:
             return found, None
 
-        def fetch_chain():
-            data = fetch_pdb_chain(entry['pdb_id'], entry['chain'], session)
-            store.save(pdb_key(key, entry), data, 'cif', 'pdb', _pdb_label(entry),
+        def fetch_entry():
+            data, what = fetch_pdb_structure(entry['pdb_id'], entry['chain'], session)
+            name = _pdb_label(entry) + (f', in its {what}' if what else ' alone')
+            store.save(pdb_key(key, entry), data, 'cif', 'pdb', name,
                        PDBE_ENTRY.format(pdb=entry['pdb_id']))
-        error = _download(f'{key}:{source}', now, fetch_chain)
+        error = _download(f'{key}:{source}', now, fetch_entry)
         return store.find(pdb_key(key, entry)), error and f'{_pdb_label(entry)}: {error}'
 
     choice = store.choice(key)
