@@ -3,8 +3,12 @@
 A structure is looked up by the protein's UniProt accession. Files live in one
 folder per workspace (``<workspace>/structures/``), so every dataset of the
 workspace shares them and a structure that was downloaded once stays available
-offline. A file there is either a model fetched from the AlphaFold Protein
-Structure Database or a PDB/mmCIF file the user uploaded; an upload wins.
+offline. A file there is a model fetched from the AlphaFold Protein Structure
+Database, an experimental structure from the Protein Data Bank (the chain PDBe
+maps to the accession) or a PDB/mmCIF file the user uploaded. When there are
+several, the view offers them as sources; the one the user picks is
+remembered per protein. Without a pick an upload wins, then the AlphaFold
+model, then the best PDB entry.
 
 Streamlit-free, so it can be tested and reused outside the viewer.
 """
@@ -21,6 +25,18 @@ import requests
 ALPHAFOLD_API = 'https://alphafold.ebi.ac.uk/api/prediction/{accession}'
 ALPHAFOLD_ENTRY = 'https://alphafold.ebi.ac.uk/entry/{accession}'
 ALPHAFOLD_HOST = 'alphafold.ebi.ac.uk'
+# PDB entries mapped to a UniProt accession, best first (PDBe SIFTS)
+PDBE_BEST = 'https://www.ebi.ac.uk/pdbe/api/mappings/best_structures/{accession}'
+# One chain of an entry, its first model, as mmCIF
+PDBE_CHAIN = ('https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/atoms'
+              '?auth_asym_id={chain}&model_nums=1&encoding=cif')
+PDBE_ENTRY = 'https://www.ebi.ac.uk/pdbe/entry/pdb/{pdb}'
+PDBE_HOST = 'www.ebi.ac.uk'
+HOSTS = {ALPHAFOLD_HOST, PDBE_HOST}
+# At most this many PDB entries are offered for one protein
+MAX_PDB_ENTRIES = 30
+# The list of PDB entries is looked up again after this many seconds
+PDB_LIST_MAX_AGE = 30 * 24 * 3600
 USER_AGENT = 'FLASHApp-StructureView/1.0'
 TIMEOUT = 15
 MAX_BYTES = 50 * 1024 * 1024
@@ -119,6 +135,35 @@ class StructureStore:
             found[0].unlink(missing_ok=True)
         self._meta_path(key).unlink(missing_ok=True)
 
+    def choice(self, key):
+        """Source the user picked for this protein ('upload', 'alphafold',
+        'pdb:<id>:<chain>'), or None."""
+        try:
+            return Path(self.root, 'choices', f'{key}.txt').read_text().strip() or None
+        except OSError:
+            return None
+
+    def set_choice(self, key, source):
+        path = Path(self.root, 'choices', f'{key}.txt')
+        if source is None:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+
+    def pdb_entries(self, key):
+        """(time looked up, entries) of the PDB entries stored for this protein, or None."""
+        try:
+            stored = json.loads(Path(self.root, 'pdb-entries', f'{key}.json').read_text())
+            return float(stored['fetched']), list(stored['entries'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def save_pdb_entries(self, key, entries, now):
+        path = Path(self.root, 'pdb-entries', f'{key}.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'fetched': now, 'entries': entries}))
+
     def list(self):
         """{key: metadata} of every stored structure."""
         out = {}
@@ -133,8 +178,8 @@ class StructureStore:
 
 def _get(session, url, max_bytes=MAX_BYTES):
     parts = urlsplit(url)
-    # Only follow links into AlphaFold DB itself
-    if parts.scheme != 'https' or parts.hostname != ALPHAFOLD_HOST:
+    # Only follow links into AlphaFold DB and PDBe themselves
+    if parts.scheme != 'https' or parts.hostname not in HOSTS:
         raise ValueError(f'unexpected download location {url}')
     response = session.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
                            headers={'User-Agent': USER_AGENT})
@@ -165,47 +210,196 @@ def fetch_alphafold(accession: str, session=None):
     return data, fmt, name, ALPHAFOLD_ENTRY.format(accession=accession)
 
 
+def fetch_pdb_entries(accession: str, session=None):
+    """PDB entries mapped to the UniProt accession, best first: one per entry
+    (its best chain) as ``{pdb_id, chain, method, resolution, start, end,
+    coverage}``. Empty when the PDB has none."""
+    session = session or requests.Session()
+    try:
+        body = json.loads(_get(session, PDBE_BEST.format(accession=accession), 4 * 1024 * 1024))
+    except requests.HTTPError as error:
+        # PDBe answers 404 for an accession without entries
+        if error.response is not None and error.response.status_code == 404:
+            return []
+        raise
+    entries, seen = [], set()
+    for hit in (body or {}).get(accession, []) if isinstance(body, dict) else []:
+        pdb_id = str(hit.get('pdb_id') or '').lower()
+        chain = str(hit.get('chain_id') or '')
+        if not re.fullmatch(r'[0-9][a-z0-9]{3}', pdb_id) or not re.fullmatch(r'[A-Za-z0-9]{1,4}', chain):
+            continue
+        if pdb_id in seen:
+            continue
+        seen.add(pdb_id)
+        entries.append({
+            'pdb_id': pdb_id, 'chain': chain,
+            'method': hit.get('experimental_method'), 'resolution': hit.get('resolution'),
+            'start': hit.get('unp_start'), 'end': hit.get('unp_end'), 'coverage': hit.get('coverage'),
+        })
+        if len(entries) >= MAX_PDB_ENTRIES:
+            break
+    return entries
+
+
+def fetch_pdb_chain(pdb_id: str, chain: str, session=None):
+    """mmCIF text (bytes) of one chain of a PDB entry, its first model."""
+    session = session or requests.Session()
+    data = _get(session, PDBE_CHAIN.format(pdb=pdb_id, chain=chain))
+    if structure_format('chain.cif', data) != 'cif' or b'ATOM' not in data:
+        raise LookupError('no atoms for this chain')
+    return data
+
+
+def pdb_source(entry):
+    return f"pdb:{entry['pdb_id']}:{entry['chain']}"
+
+
+def pdb_key(key, entry):
+    """Store key of a downloaded PDB chain."""
+    return f"{key}.pdb-{entry['pdb_id']}-{entry['chain']}"
+
+
+def _pdb_label(entry):
+    return f"PDB {entry['pdb_id'].upper()}, chain {entry['chain']}"
+
+
+def _pdb_subtitle(entry):
+    parts = []
+    if entry.get('method'):
+        parts.append(str(entry['method']).capitalize())
+    if isinstance(entry.get('resolution'), (int, float)):
+        parts.append(f"{entry['resolution']:.2g} Å" if entry['resolution'] < 10 else f"{entry['resolution']:.0f} Å")
+    if entry.get('start') is not None and entry.get('end') is not None:
+        span = f"residues {entry['start']}–{entry['end']}"
+        if isinstance(entry.get('coverage'), (int, float)):
+            span += f" ({entry['coverage'] * 100:.0f}% of the protein)"
+        parts.append(span)
+    return ' · '.join(parts)
+
+
+def _known_pdb_entries(store, key, lookup, session, now):
+    """PDB entries of the protein: stored, or looked up when allowed and the
+    stored list is old. A failed lookup is retried after RETRY_AFTER."""
+    stored = store.pdb_entries(key)
+    if not lookup or (stored is not None and now - stored[0] < PDB_LIST_MAX_AGE):
+        return stored[1] if stored is not None else []
+    failed = _failures.get(f'pdb-list:{key}')
+    if failed is not None and now - failed[0] <= RETRY_AFTER:
+        return stored[1] if stored is not None else []
+    try:
+        entries = fetch_pdb_entries(key, session)
+    except (requests.RequestException, LookupError, ValueError, OSError) as error:
+        _failures[f'pdb-list:{key}'] = (now, _describe(error))
+        return stored[1] if stored is not None else []
+    _failures.pop(f'pdb-list:{key}', None)
+    store.save_pdb_entries(key, entries, now)
+    return entries
+
+
+def _download(key, now, fetch):
+    """Run ``fetch`` unless it failed less than RETRY_AFTER ago; the error, or None."""
+    failed = _failures.get(key)
+    if failed is not None and now - failed[0] <= RETRY_AFTER:
+        return failed[1]
+    try:
+        fetch()
+    except (requests.RequestException, LookupError, ValueError, OSError) as error:
+        _failures[key] = (now, _describe(error))
+        return _failures[key][1]
+    _failures.pop(key, None)
+    return None
+
+
 def get_structure(store: StructureStore, accession, download=True, session=None, now=None):
     """Structure for the Structure View, as sent to the frontend.
 
     ``status`` is 'ok' (with ``format``, ``data``, ``source``, ``name``,
-    ``url``), 'missing' (nothing stored and nothing to download) or
-    'unavailable' (the download failed; ``message`` says why)."""
+    ``label``, ``url``), 'missing' (nothing stored and nothing to download) or
+    'unavailable' (the download failed; ``message`` says why). ``sources``
+    lists the structures the user can switch between (``{id, label,
+    subtitle}``) and ``source_id`` the one shown."""
     key = structure_key(accession)
     result = {'accession': str(accession)}
     if key is None:
         return {**result, 'status': 'missing',
                 'message': 'This protein has no accession to look up a structure for.'}
-    # An upload wins; the AlphaFold model stays stored next to it
-    found = store.find(upload_key(key)) or store.find(key)
-    if found is None and download and uniprot_accession(accession) is not None:
-        now = time.time() if now is None else now
-        failed = _failures.get(key)
-        if failed is None or now - failed[0] > RETRY_AFTER:
-            try:
+    now = time.time() if now is None else now
+    uniprot = uniprot_accession(accession) is not None
+    online = download and uniprot
+
+    upload = store.find(upload_key(key))
+    alphafold = store.find(key)
+    pdb_entries = _known_pdb_entries(store, key, online, session, now) if uniprot else []
+
+    sources = []
+    if upload is not None:
+        sources.append({'id': 'upload', 'label': f"Uploaded structure {upload[1].get('name') or ''}".strip(),
+                        'subtitle': 'Your file'})
+    if alphafold is not None or online:
+        sources.append({'id': 'alphafold', 'label': 'AlphaFold DB model', 'subtitle': 'Predicted structure'})
+    entries = {pdb_source(entry): entry for entry in pdb_entries}
+    for source, entry in entries.items():
+        if online or store.find(pdb_key(key, entry)) is not None:
+            sources.append({'id': source, 'label': _pdb_label(entry), 'subtitle': _pdb_subtitle(entry)})
+    ids = [source['id'] for source in sources]
+    result['sources'] = sources
+
+    def show(source, found):
+        path, meta = found
+        label = next((s['label'] for s in sources if s['id'] == source), meta.get('name'))
+        if source == 'alphafold':
+            label = f"AlphaFold DB model {meta.get('name') or key}"
+        return {
+            **result, 'status': 'ok', 'source_id': source, 'format': meta.get('format', 'pdb'),
+            'data': path.read_text(errors='replace'), 'source': meta.get('source', 'upload'),
+            'name': meta.get('name'), 'url': meta.get('url'), 'label': label,
+        }
+
+    def resolve(source):
+        """(found, error) of one source, downloading it when allowed."""
+        if source == 'upload':
+            return upload, None
+        if source == 'alphafold':
+            if alphafold is not None or not online:
+                return alphafold, None
+
+            def fetch_model():
                 data, fmt, name, url = fetch_alphafold(key, session)
                 store.save(key, data, fmt, 'alphafold', name, url)
-                _failures.pop(key, None)
-                found = store.find(key)
-            except (requests.RequestException, LookupError, ValueError, OSError) as error:
-                _failures[key] = (now, _describe(error))
-        if found is None:
-            return {**result, 'status': 'unavailable', 'message': (
-                f'No structure for {key} could be downloaded from AlphaFold DB '
-                f'({_failures[key][1]}). Upload a PDB or mmCIF file for it here.'
-            )}
-    if found is None:
-        hint = '' if uniprot_accession(accession) is not None or not download else (
-            ' Its identifier is not a UniProt accession, so none can be downloaded.')
-        return {**result, 'status': 'missing', 'message': (
-            f'No structure stored for {key}.{hint} Upload a PDB or mmCIF file for it here.'
+            error = _download(key, now, fetch_model)
+            return store.find(key), error and f'AlphaFold DB: {error}'
+        entry = entries[source]
+        found = store.find(pdb_key(key, entry))
+        if found is not None or not online:
+            return found, None
+
+        def fetch_chain():
+            data = fetch_pdb_chain(entry['pdb_id'], entry['chain'], session)
+            store.save(pdb_key(key, entry), data, 'cif', 'pdb', _pdb_label(entry),
+                       PDBE_ENTRY.format(pdb=entry['pdb_id']))
+        error = _download(f'{key}:{source}', now, fetch_chain)
+        return store.find(pdb_key(key, entry)), error and f'{_pdb_label(entry)}: {error}'
+
+    choice = store.choice(key)
+    errors = []
+    for source in [choice] if choice in ids else ids:
+        found, error = resolve(source)
+        if found is not None:
+            return show(source, found)
+        if error:
+            errors.append(error)
+    if choice in ids:
+        result['source_id'] = choice
+    if errors:
+        return {**result, 'status': 'unavailable', 'message': (
+            f"No structure for {key} could be downloaded ({'; '.join(errors)}). "
+            'Pick another structure or upload a PDB or mmCIF file for it here.'
         )}
-    path, meta = found
-    return {
-        **result, 'status': 'ok', 'format': meta.get('format', 'pdb'),
-        'data': path.read_text(errors='replace'), 'source': meta.get('source', 'upload'),
-        'name': meta.get('name'), 'url': meta.get('url'),
-    }
+    hint = '' if uniprot or not download else (
+        ' Its identifier is not a UniProt accession, so none can be downloaded.')
+    return {**result, 'status': 'missing', 'message': (
+        f'No structure stored for {key}.{hint} Upload a PDB or mmCIF file for it here.'
+    )}
 
 
 def upload_key(key):
@@ -217,16 +411,29 @@ def apply_structure_action(store: StructureStore, action) -> tuple[bool, str | N
     """Apply an upload or removal sent by the Structure View.
 
     ``action`` is ``{'op': 'upload', 'accession', 'name', 'data'}`` (the file's
-    text) or ``{'op': 'remove', 'accession'}``. Returns (changed, error)."""
+    text), ``{'op': 'remove', 'accession'}`` or ``{'op': 'source',
+    'accession', 'source'}`` (the structure picked to be shown). Returns
+    (changed, error)."""
     if not isinstance(action, dict):
         return False, None
     key = structure_key(action.get('accession'))
     if key is None:
         return False, 'This protein has no identifier to store a structure under.'
+    if action.get('op') == 'source':
+        source = action.get('source')
+        if not isinstance(source, str) or not re.fullmatch(
+                r'upload|alphafold|pdb:[0-9a-z]{4}:[A-Za-z0-9]{1,4}', source):
+            return False, None
+        if store.choice(key) == source:
+            return False, None
+        store.set_choice(key, source)
+        return True, None
     if action.get('op') == 'remove':
         if store.find(upload_key(key)) is None:
             return False, None
         store.remove(upload_key(key))
+        if store.choice(key) == 'upload':
+            store.set_choice(key, None)
         return True, None
     if action.get('op') != 'upload':
         return False, None
@@ -239,13 +446,14 @@ def apply_structure_action(store: StructureStore, action) -> tuple[bool, str | N
     if fmt is None:
         return False, f'{name} is not a PDB or mmCIF file.'
     store.save(upload_key(key), data, fmt, 'upload', Path(name).name)
+    store.set_choice(key, 'upload')
     return True, None
 
 
 def _describe(error):
     if isinstance(error, requests.HTTPError) and error.response is not None:
         if error.response.status_code == 404:
-            return 'no model for this accession'
+            return 'not found'
         return f'server answered {error.response.status_code}'
     if isinstance(error, (requests.ConnectionError, requests.Timeout)):
         return 'no connection'
@@ -258,5 +466,6 @@ def structure_dir(file_manager):
 
 
 def download_enabled(settings) -> bool:
-    """AlphaFold DB downloads are on unless settings.json turns them off."""
+    """Downloads from AlphaFold DB and the PDB are on unless settings.json
+    turns them off."""
     return bool((settings or {}).get('structure_view', {}).get('alphafold_download', True))

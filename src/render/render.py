@@ -1028,12 +1028,6 @@ def _structure(file_manager, dataset_id, protein_index):
     error = upload_errors().get(structure_key(match.iloc[0]))
     if error is not None:
         structure['upload_error'] = error
-    if structure['status'] == 'ok':
-        structure['label'] = (
-            f"AlphaFold DB model {structure.get('name') or structure['accession']}"
-            if structure.get('source') == 'alphafold'
-            else f"Uploaded structure {structure.get('name') or ''}".strip()
-        )
     return structure
 
 
