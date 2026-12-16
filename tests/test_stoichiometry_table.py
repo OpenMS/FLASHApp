@@ -262,3 +262,11 @@ def test_peaks_round_trip(tmp_path):
     (tmp_path / 'empty.tsv').write_text('')
     assert stoichiometry.read_peaks(tmp_path / 'empty.tsv') == []
     json.dumps(peaks)
+
+
+def test_result_text_shows_entry_name_of_uniprot_header():
+    from src.render.stoichiometry_view import result_text
+    row = {'Result': '4 sp|P60844|AQPZ_ECOLI', 'Charge': 19}
+    assert result_text(row) == '4 AQPZ_ECOLI at 19+'
+    assert result_text({'Result': '2 GRPE_ECOLI + 1 DNAK_ECOLI', 'Charge': 21}) == \
+        '2 GRPE_ECOLI + 1 DNAK_ECOLI at 21+'

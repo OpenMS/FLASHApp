@@ -12,6 +12,8 @@ Rows come from :func:`src.parse.stoichiometry.summarize`.
 
 from __future__ import annotations
 
+import re
+
 import plotly.graph_objects as go
 import polars as pl
 
@@ -52,7 +54,8 @@ def result_text(row: dict) -> str:
     """The result as one line: composition, charge and chance."""
     if row.get('Status') == 'undetermined':
         return 'undetermined'
-    text = str(row.get('Result') or '')
+    # a UniProt header (sp|P60844|AQPZ_ECOLI) reads as its entry name
+    text = re.sub(r'\b(?:sp|tr)\|[^|\s]+\|(\S+)', r'\1', str(row.get('Result') or ''))
     if row.get('Charge'):
         text += f" at {int(row['Charge'])}+"
     return text
