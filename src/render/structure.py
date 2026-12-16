@@ -308,7 +308,21 @@ def pdb_key(key, entry):
 
 
 def _pdb_label(entry):
-    return f"PDB {entry['pdb_id'].upper()}, chain {entry['chain']}"
+    return f"PDB {entry['pdb_id'].upper()}"
+
+
+def _pdb_name(entry, what):
+    """Name of a downloaded entry: what was downloaded; the chain only when it
+    is shown alone (in an assembly or entry every copy of the protein is
+    coloured, so no single chain is named)."""
+    if what:
+        return f"{_pdb_label(entry)}, {what}"
+    return f"{_pdb_label(entry)}, chain {entry['chain']} alone"
+
+
+def _shown_name(name):
+    """Name of an entry stored before the chain was left out of it."""
+    return re.sub(r'^(PDB \w+), chain \w+, in its ', r'\1, ', name or '')
 
 
 def _pdb_subtitle(entry):
@@ -396,7 +410,7 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
         path, meta = found
         label = next((s['label'] for s in sources if s['id'] == source), meta.get('name'))
         if source.startswith('pdb:') and meta.get('name'):
-            label = meta['name']
+            label = _shown_name(meta['name'])
         if source == 'alphafold':
             label = f"AlphaFold DB model {meta.get('name') or key}"
         return {
@@ -425,7 +439,7 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
 
         def fetch_entry():
             data, what = fetch_pdb_structure(entry['pdb_id'], entry['chain'], session)
-            name = _pdb_label(entry) + (f', in its {what}' if what else ' alone')
+            name = _pdb_name(entry, what)
             store.save(pdb_key(key, entry), data, 'cif', 'pdb', name,
                        PDBE_ENTRY.format(pdb=entry['pdb_id']))
         error = _download(f'{key}:{source}', now, fetch_entry)

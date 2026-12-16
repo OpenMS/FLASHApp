@@ -239,7 +239,7 @@ def test_pdb_entries_are_offered_next_to_the_alphafold_model(tmp_path):
     assert result['source_id'] == 'alphafold'
     assert [s['id'] for s in result['sources']] == ['alphafold', 'pdb:2o9g:A', 'pdb:3nk5:C']
     pdb = result['sources'][1]
-    assert pdb['label'] == 'PDB 2O9G, chain A'
+    assert pdb['label'] == 'PDB 2O9G'
     assert pdb['subtitle'] == 'X-ray diffraction · 1.9 Å · residues 1–231 (100% of the protein)'
 
     # Picking a PDB entry downloads it, with every chain of its assembly, once, and is remembered
@@ -250,7 +250,7 @@ def test_pdb_entries_are_offered_next_to_the_alphafold_model(tmp_path):
     assert (result['status'], result['source_id'], result['source'], result['format']) == (
         'ok', 'pdb:2o9g:A', 'pdb', 'cif')
     assert result['data'] == ASSEMBLY_CIF.decode()
-    assert result['label'] == 'PDB 2O9G, chain A, in its biological assembly'
+    assert result['label'] == 'PDB 2O9G, biological assembly'
     assert result['url'] == 'https://www.ebi.ac.uk/pdbe/entry/pdb/2o9g'
     get_structure(store, 'sp|P60844|AQPZ_ECOLI', session=session)
     assert session.calls.count(ASSEMBLY.format('2o9g')) == 1
@@ -262,7 +262,7 @@ def test_pdb_entries_are_offered_next_to_the_alphafold_model(tmp_path):
     result = get_structure(store2, 'P60844', session=session)
     assert result['status'] == 'unavailable'
     assert result['source_id'] == 'pdb:3nk5:C'
-    assert 'PDB 3NK5, chain C' in result['message']
+    assert 'PDB 3NK5' in result['message']
     assert len(result['sources']) == 3
 
     # Offline the stored structures stay available
@@ -292,7 +292,7 @@ def test_pdb_entry_falls_back_to_the_whole_entry_then_the_chain(tmp_path):
     # An assembly without the protein's chain is passed over for the whole entry
     whole = cif_of('A', 'B')
     result = shown({ASSEMBLY.format('2o9g'): (200, cif_of('B', 'B_2')), FULL.format('2o9g'): (200, whole)})
-    assert (result['data'], result['label']) == (whole.decode(), 'PDB 2O9G, chain A, in its whole entry')
+    assert (result['data'], result['label']) == (whole.decode(), 'PDB 2O9G, whole entry')
     # Neither available: the chain alone
     result = shown({ASSEMBLY.format('2o9g'): (404, b''), FULL.format('2o9g'): (404, b''),
                     CHAIN.format('2o9g', 'A'): (200, CHAIN_CIF)})
@@ -313,3 +313,8 @@ def test_source_picks_are_checked(tmp_path):
     assert store.choice('P60844') == 'upload'
     apply_structure_action(store, {'op': 'remove', 'accession': 'P60844'})
     assert store.choice('P60844') is None
+
+
+def test_name_stored_with_a_chain_is_shown_without_it():
+    assert structure._shown_name('PDB 5ZA0, chain A, in its biological assembly') == 'PDB 5ZA0, biological assembly'
+    assert structure._shown_name('PDB 5ZA0, chain A alone') == 'PDB 5ZA0, chain A alone'
