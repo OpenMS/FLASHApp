@@ -1,0 +1,220 @@
+"""FLASHAnnotator stoichiometry output -> one oligomeric state per spectrum.
+
+FLASHAnnotator run with ``-oligomer true`` on the FLASHTnT PrSMs writes one
+row per PrSM. A complex identified in one spectrum therefore has one row per
+protein, with the same oligomer columns. This module turns those rows into
+one result per spectrum, by the rule FLASHAnnotator's authors give:
+
+* ``OligomerComposition`` is ``undetermined``: the result is undetermined
+  (``OligomerMS1Composition`` alone is never shown: it can name a state the
+  isolation window rules out).
+* ``OligomerMS1Multiple`` > 1: the MS1 spectrum shows the isolated ion is a
+  multiple of what the isolation m/z alone suggests; report the MS1
+  composition, charge and chance.
+* otherwise the isolation m/z composition, charge and chance.
+
+``OligomerComposition`` may list several candidates (``;``-separated, each as
+``<composition> z<charge> (<mass difference>)``); all of them are kept.
+A high chance means the result is worth a closer look, not that it is wrong.
+
+Streamlit-free, so the workflow can call it.
+"""
+import re
+
+import pandas as pd
+
+PROTON = 1.007276
+
+UNDETERMINED = 'undetermined'
+
+# How a result was reached, as the Viewer names it
+BASED_ON_ISOLATION = 'isolation m/z'
+BASED_ON_MS1 = 'isolation m/z + MS1'
+BASED_ON_NONE = 'none inside the window'
+
+RESULT_COLUMNS = [
+    'Scan', 'Result', 'Charge', 'Chance', 'BasedOn', 'Status',
+    'Candidates', 'IsolationLow', 'IsolationHigh', 'Accessions',
+    'Copies', 'Ticks',
+]
+
+_CANDIDATE = re.compile(
+    r'^\s*(?P<composition>.+?)\s+z(?P<charge>\d+)\s*\((?P<delta>[+-]?[\d.]+)\)\s*$'
+)
+_PART = re.compile(r'(\d+)\s+(\S+)')
+
+
+def _is_blank(value):
+    return value is None or (isinstance(value, float) and pd.isna(value)) or str(value).strip() == ''
+
+
+def _number(value, cast=float):
+    if _is_blank(value):
+        return None
+    try:
+        return cast(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_window(text):
+    """``"5205.5-5210.5"`` -> ``(5205.5, 5210.5)``; anything else -> ``(None, None)``."""
+    if _is_blank(text):
+        return None, None
+    match = re.match(r'^\s*([\d.]+)\s*-\s*([\d.]+)\s*$', str(text))
+    if not match:
+        return None, None
+    return float(match.group(1)), float(match.group(2))
+
+
+def parse_composition(text):
+    """``"2 GRPE_ECOLI + 1 DNAK_ECOLI"`` -> ``{'GRPE_ECOLI': 2, 'DNAK_ECOLI': 1}``."""
+    copies = {}
+    for count, name in _PART.findall(str(text or '')):
+        copies[name] = copies.get(name, 0) + int(count)
+    return copies
+
+
+def parse_candidates(text, charge=None, delta=None):
+    """Candidates of ``OligomerComposition`` as dicts with composition,
+    charge and mass difference. A single composition without ``z``/``(...)``
+    takes ``charge`` and ``delta`` from the row."""
+    if _is_blank(text) or str(text).strip() == UNDETERMINED:
+        return []
+    candidates = []
+    for part in str(text).split(';'):
+        part = part.strip()
+        if not part:
+            continue
+        match = _CANDIDATE.match(part)
+        if match:
+            candidates.append({
+                'composition': match.group('composition').strip(),
+                'charge': int(match.group('charge')),
+                'delta': float(match.group('delta')),
+            })
+        else:
+            candidates.append({'composition': part, 'charge': charge, 'delta': delta})
+    return candidates
+
+
+def protein_name(accession):
+    """``sp|P61889|MDH_ECOLI`` -> ``MDH_ECOLI``; a bare header stays as it is."""
+    parts = str(accession).split('|')
+    return parts[2] if len(parts) >= 3 and parts[2] else parts[-1]
+
+
+def uniprot_accession(accession):
+    """``sp|P61889|MDH_ECOLI`` -> ``P61889``; a header without a UniProt
+    accession (``AQPZ``) -> None."""
+    parts = str(accession).split('|')
+    if len(parts) >= 3 and parts[0] in ('sp', 'tr') and parts[1]:
+        return parts[1]
+    return None
+
+
+def _key_column(df):
+    for column in ('Scan', 'Spectrum'):
+        if column in df.columns:
+            return column
+    raise ValueError('stoichiometry table has neither a Scan nor a Spectrum column')
+
+
+def _scan_result(scan, rows):
+    first = rows.iloc[0]
+    get = lambda column: first[column] if column in rows.columns else None  # noqa: E731
+
+    names = {}
+    for value in rows.get('ProteinAccession', pd.Series(dtype=object)).dropna():
+        names.setdefault(protein_name(value), uniprot_accession(value))
+
+    composition = '' if _is_blank(get('OligomerComposition')) else str(get('OligomerComposition')).strip()
+    charge = _number(get('OligomerCharge'), int)
+    chance = _number(get('OligomerChance'))
+    delta = _number(get('MassDifference'))
+    low, high = parse_window(get('IsolationWindow'))
+    center = (low + high) / 2 if low is not None else None
+
+    ms1_multiple = _number(get('OligomerMS1Multiple'), int) or 0
+    candidates = parse_candidates(composition, charge, delta)
+
+    ticks = []
+    for candidate in candidates:
+        tick_charge = candidate['charge']
+        tick_delta = candidate['delta']
+        if center is None or not tick_charge or tick_delta is None:
+            continue
+        ticks.append({
+            'mz': center - tick_delta / tick_charge,
+            'label': f"{candidate['composition']} z{tick_charge} ({tick_delta:+.1f})",
+            'source': 'isolation',
+        })
+
+    if composition == UNDETERMINED or not composition:
+        result, result_charge, result_chance = UNDETERMINED, None, None
+        based_on, status = BASED_ON_NONE, 'undetermined'
+        chosen = None
+    elif ms1_multiple > 1:
+        result = str(get('OligomerMS1Composition')).strip()
+        result_charge = _number(get('OligomerMS1Charge'), int)
+        result_chance = _number(get('OligomerMS1Chance'))
+        based_on, status = BASED_ON_MS1, 'single'
+        chosen = result
+        ms1_mass = _number(get('OligomerMS1Mass'))
+        if ms1_mass and result_charge:
+            ticks.append({
+                'mz': ms1_mass / result_charge + PROTON,
+                'label': f'{result} z{result_charge} (MS1)',
+                'source': 'ms1',
+            })
+    else:
+        if len(candidates) > 1:
+            result = '; '.join(f"{c['composition']} z{c['charge']}" for c in candidates)
+        else:
+            result = candidates[0]['composition'] if candidates else composition
+        result_charge = charge if len(candidates) <= 1 else None
+        result_chance = chance
+        based_on = BASED_ON_ISOLATION
+        status = 'several' if len(candidates) > 1 else 'single'
+        chosen = candidates[0]['composition'] if len(candidates) == 1 else None
+
+    copies = None
+    if chosen:
+        wanted = parse_composition(chosen)
+        accessions = {name: names.get(name) for name in wanted}
+        if wanted and all(accessions.values()):
+            copies = {accessions[name]: count for name, count in wanted.items()}
+
+    return {
+        'Scan': scan,
+        'Result': result,
+        'Charge': result_charge,
+        'Chance': result_chance,
+        'BasedOn': based_on,
+        'Status': status,
+        'Candidates': candidates,
+        'IsolationLow': low,
+        'IsolationHigh': high,
+        'Accessions': {name: acc for name, acc in names.items()},
+        'Copies': copies,
+        'Ticks': ticks,
+    }
+
+
+def summarize(df):
+    """One row per spectrum (see the module docstring for the rule)."""
+    if df is None or df.empty or 'OligomerComposition' not in df.columns:
+        return pd.DataFrame(columns=RESULT_COLUMNS)
+    key = _key_column(df)
+    results = [_scan_result(scan, rows) for scan, rows in df.groupby(key, sort=True)]
+    return pd.DataFrame(results, columns=RESULT_COLUMNS)
+
+
+def read_stoichiometry(path):
+    """Read a FLASHAnnotator stoichiometry file into one row per spectrum;
+    an absent or empty file gives an empty frame."""
+    try:
+        df = pd.read_csv(path, sep='\t')
+    except (pd.errors.EmptyDataError, FileNotFoundError, ValueError):
+        return pd.DataFrame(columns=RESULT_COLUMNS)
+    return summarize(df)

@@ -72,6 +72,8 @@ def _code_version():
         __file__, insight_data.__file__, validation_data.__file__, qc_data.__file__,
         hierarchy_data.__file__, prsm_data.__file__, go_terms.__file__, mass_shifts.__file__,
         str(Path(__file__).with_name('quant_cells.py')),
+        str(Path(__file__).with_name('stoichiometry_view.py')),
+        str(Path(__file__).parents[1] / 'parse' / 'stoichiometry.py'),
         # The library panels the cells are configured with
         *sorted(str(f) for f in Path(__file__).parents[1].joinpath('viz').rglob('*.py')),
     ):
@@ -1012,18 +1014,36 @@ def _build(comp_name, file_manager, dataset_id, tool, state_manager):
     raise ValueError(f'Unknown viewer component {comp_name!r}')
 
 
+def _oligomer_of(file_manager, dataset_id, picked):
+    """({UniProt accession: copies}, {accession: name}) of the oligomeric
+    state found for the spectrum of the picked proteoform, or (None, None)
+    when there is none (no stoichiometry, undetermined, one copy)."""
+    if 'Scan' not in picked.columns or not file_manager.result_exists(dataset_id, 'stoichiometry'):
+        return None, None
+    scan = picked['Scan'].iloc[0]
+    rows = file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry'] or []
+    row = next((r for r in rows if str(r.get('Scan')) == str(scan)), None)
+    if row is None or not row.get('Copies'):
+        return None, None
+    names = {acc: name for name, acc in (row.get('Accessions') or {}).items() if acc}
+    return dict(row['Copies']), names
+
+
 def _structure(file_manager, dataset_id, protein_index):
     """The selected proteoform's structure for the Structure View (see
     src/render/structure.py), or None while no proteoform is selected."""
     if protein_index is None:
         return None
     proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
-    match = proteins.loc[proteins['index'] == protein_index, 'accession']
+    picked = proteins.loc[proteins['index'] == protein_index]
+    match = picked['accession']
     if len(match) == 0:
         return None
+    copies, names = _oligomer_of(file_manager, dataset_id, picked)
     structure = get_structure(
         StructureStore(structure_dir(file_manager)), match.iloc[0],
         download=download_enabled(st.session_state.get('settings')),
+        complex_copies=copies, names=names,
     )
     error = upload_errors().get(structure_key(match.iloc[0]))
     if error is not None:
@@ -1136,6 +1156,58 @@ def _render_mass_shifts(file_manager, dataset_id, state_manager, key):
                 height=mass_shift_table.height(groups.height, TABLE_HEIGHT))
 
 
+def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
+    """The oligomeric state FLASHAnnotator found for each spectrum of a
+    native run: a table of every spectrum (picking one picks it in the other
+    components) and, for the picked spectrum, its result and the isolation
+    window with a tick per candidate composition."""
+    from src.common.common import follow_app_theme
+    from src.render import stoichiometry_view
+
+    if not file_manager.result_exists(dataset_id, 'stoichiometry'):
+        st.info('This run has no oligomeric state. Run a native sample with '
+                '**Stoichiometry of the isolated ion** on to fill this view.')
+        return
+    rows = file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry'] or []
+    if not rows:
+        st.info('FLASHAnnotator found no oligomeric state in this run.')
+        return
+    frame = insight_data._scan_index_of(
+        file_manager, dataset_id, stoichiometry_view.table_frame(rows).lazy()
+    ).collect()
+    by_index = {i: r for i, r in zip(frame['scan_idx'].to_list(), rows) if i is not None}
+    picked = state_manager.get_selection('scan')
+    row = by_index.get(picked, rows[0])
+
+    color = stoichiometry_view.RESULT_COLORS.get(row.get('BasedOn'), None)
+    st.markdown(
+        f"Scan {row['Scan']}: <span style='color:{color};font-weight:600;font-size:1.25rem'>"
+        f"{stoichiometry_view.result_text(row)}</span>",
+        unsafe_allow_html=True,
+    )
+    details = [f"based on {row['BasedOn']}"] if row.get('BasedOn') else []
+    if row.get('Chance') is not None:
+        details.insert(0, f"chance {row['Chance']:.2g}")
+    st.caption(' · '.join(details).capitalize(),
+               help='Chance: how likely a wrong composition fits this well. A high value means '
+                    'the result deserves a closer look, not that it is wrong.')
+    dark = getattr(getattr(st.context, 'theme', None), 'type', None) == 'dark'
+    st.plotly_chart(follow_app_theme(stoichiometry_view.figure(row, dark=dark)),
+                    use_container_width=True, key=f'{key}_window', config={'displaylogo': False})
+    st.caption('Shaded: the isolation window. Each tick is a composition that fits it, at the m/z '
+               'its complex would have, labelled with its charge and mass difference (Da). '
+               'Blue: the one candidate; orange: one of several; magenta: decided by the MS1 '
+               'spectrum; grey: not chosen.')
+    if len(rows) > 1:
+        table = _component(
+            Table, 'stoichiometry_table', file_manager, dataset_id, ['stoichiometry', 'scan_table'],
+            lambda: dict(data=frame.filter(pl.col('scan_idx').is_not_null()).lazy(),
+                         **stoichiometry_view.table_settings()),
+        )
+        table(key=f'{key}_table', state_manager=state_manager,
+              height=stoichiometry_view.table_height(len(rows), TABLE_HEIGHT))
+
+
 INSPECT_LABEL = 'Inspect this spectrum in Match fragments'
 
 
@@ -1196,6 +1268,9 @@ def _draw_cell(comp_name, file_manager, dataset_id, tool, state_manager, key, on
         return
     if comp_name == 'mass_shifts':
         _render_mass_shifts(file_manager, dataset_id, state_manager, key)
+        return
+    if comp_name == 'stoichiometry':
+        _render_stoichiometry(file_manager, dataset_id, state_manager, key)
         return
     if comp_name == 'go_enrichment':
         from src.render import go_view
