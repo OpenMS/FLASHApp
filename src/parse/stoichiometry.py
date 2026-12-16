@@ -185,7 +185,31 @@ def table_rows(first, get):
             'k': 1,
         })
     base = _copies_list(best_text) if best_text else (rows[0]['copies'] if rows else [])
-    for test in parse_evidence(get('OligomerMS1Evidence')):
+    tests = parse_evidence(get('OligomerMS1Evidence'))
+    # A complex of k units at k times the charge lands on the isolated ion's
+    # m/z, so when the MS1 spectrum decided for one, it is the isolated ion:
+    # listed first among its candidates, as the result
+    decided = next((t for t in tests if ms1_multiple > 1 and t['k'] == ms1_multiple), None)
+    base_row = next((r for r in rows if r['copies'] == base), None)
+    if decided is not None and base_row is not None and base_row['charge']:
+        copies = [[name, count * decided['k']] for name, count in base]
+        rows.insert(0, {
+            'kind': 'isolated',
+            'copies': copies,
+            'composition': _composition_text(copies),
+            'charge': base_row['charge'] * decided['k'],
+            'mass': None if base_row['mass'] is None else round(base_row['mass'] * decided['k'], 2),
+            'delta': None if base_row['delta'] is None else round(base_row['delta'] * decided['k'], 2),
+            'chance': decided['chance'],
+            'inside': base_row['inside'],
+            'best': bool(base_row['inside']),
+            'k': decided['k'],
+            'found': {str(z): score for z, score in decided['found'].items()},
+            'from_ms1': True,
+        })
+    for test in tests:
+        if rows and rows[0].get('from_ms1') and test is decided:
+            continue  # listed as the isolated ion
         copies = [[name, count * test['k']] for name, count in base]
         rows.append({
             'kind': 'ms1',
@@ -196,7 +220,8 @@ def table_rows(first, get):
             'delta': None,
             'chance': test['chance'],
             'inside': None,
-            'best': test['k'] == ms1_multiple and ms1_multiple > 1,
+            'best': test['k'] == ms1_multiple and ms1_multiple > 1 and decided is not None
+            and base_row is None,
             'k': test['k'],
             'found': {str(z): score for z, score in test['found'].items()},
         })

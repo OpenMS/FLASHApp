@@ -300,3 +300,52 @@ def test_result_text_shows_entry_name_of_uniprot_header():
     assert result_text(row) == '4 AQPZ_ECOLI at 19+'
     assert result_text({'Result': '2 GRPE_ECOLI + 1 DNAK_ECOLI', 'Charge': 21}) == \
         '2 GRPE_ECOLI + 1 DNAK_ECOLI at 21+'
+
+
+# ---- the native MS1 spectrum (component native_ms1) ------------------------
+
+def _peaks_for(mass, charges, intensity=1000.0):
+    return [[(mass + z * stoichiometry.PROTON) / z, intensity] for z in charges]
+
+
+def test_native_rows_and_kinds():
+    rows = [{'kind': 'isolated', 'best': False, 'copies': [['A', 1]]},
+            {'kind': 'isolated', 'best': True, 'copies': [['A', 2]]},
+            {'kind': 'ms1', 'chance': 0.001}, {'kind': 'ms1', 'chance': 0.4}, {'kind': 'ms1', 'chance': None}]
+    chosen = stoichiometry_view.native_rows({'Rows': rows})
+    assert chosen[0] is rows[1] and chosen[1:] == rows[2:]
+    assert [stoichiometry_view.native_kind(r) for r in chosen] == [
+        stoichiometry_view.NATIVE_ISOLATED, stoichiometry_view.NATIVE_COMPLEX,
+        stoichiometry_view.NATIVE_WEAK, stoichiometry_view.NATIVE_WEAK]
+    assert stoichiometry_view.native_rows({'Rows': []}) == []
+
+
+def test_native_peak_groups_label_measured_masses():
+    monomer = 32337.0
+    peaks = _peaks_for(2 * monomer, [15, 16, 17]) + _peaks_for(4 * monomer, [29, 31])
+    row = {'IonMz': (2 * monomer + 16 * stoichiometry.PROTON) / 16, 'Rows': [
+        {'kind': 'isolated', 'best': True, 'copies': [['P61889|MDH_ECOLI', 2]], 'charge': 16,
+         'mass': 2 * monomer, 'chance': 0.005, 'k': 2},
+        {'kind': 'ms1', 'copies': [['P61889|MDH_ECOLI', 4]], 'charge': 31, 'mass': 4 * monomer,
+         'chance': 0.3, 'k': 4},
+        # Its only charge state falls on the dimer's 16+ peak, which the dimer explains
+        {'kind': 'ms1', 'copies': [['P61889|MDH_ECOLI', 3]], 'charge': 24, 'mass': 3 * monomer,
+         'chance': 1.0, 'k': 3},
+    ]}
+    groups, legend = stoichiometry_view.native_peak_groups(row, peaks)
+    assert [g['label'] for g in groups] == ['64.7 kDa', '129.3 kDa']
+    assert 16 in groups[0]['charges'] and len(groups[0]['mzs']) == len(groups[0]['charges'])
+    assert groups[0]['color'] == stoichiometry_view.NATIVE_COLORS[stoichiometry_view.NATIVE_ISOLATED]
+    assert groups[0]['hover'].startswith('Isolated ion: 2×')
+    assert groups[0]['image'].startswith('data:image/svg+xml;base64,')
+    assert [k for k, _ in legend] == [stoichiometry_view.NATIVE_ISOLATED, stoichiometry_view.NATIVE_WEAK]
+
+
+def test_complex_icon_and_native_frame():
+    import base64
+    icon = stoichiometry_view.complex_icon([['A', 2], ['B', 1]], {'A': '#111111', 'B': '#222222'})
+    svg = base64.b64decode(icon.split(',', 1)[1]).decode()
+    assert svg.count('<circle') == 3 and svg.count('#111111') == 2
+    assert stoichiometry_view.complex_icon([], {}) is None
+    frame = stoichiometry_view.native_frame([[500.0, 2.0], [400.0, 1.0]])
+    assert frame['peak_mz'][0].to_list() == [400.0, 500.0] and frame['masses'][0].to_list() == []

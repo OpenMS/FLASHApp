@@ -104,3 +104,23 @@ def test_ms1_confirms_one_of_several_candidates():
     # The other candidates stay listed, the confirmed one is marked
     assert len(row.Candidates) == 3
     assert [t['confirmed'] for t in row.Ticks] == [True, False, False]
+
+
+def test_ms1_decided_multiple_is_the_isolated_ion():
+    """A dimer at 16+ sits on the m/z of the monomer at 8+: when the MS1
+    spectrum decided for the dimer, it is listed as the isolated ion and
+    marked as the result, with the monomer as the alternative."""
+    values = {'OligomerComposition': '1 MDH_ECOLI', 'OligomerCharge': 8, 'MassDifference': -1.0,
+              'IsolationWindow': '4040.5-4045.5', 'OligomerChance': 0.0, 'OligomerMS1Multiple': 2,
+              'OligomerMS1Evidence': 'k2: anchor z16 64674.3; z15 0.167 z17 0.031 (chance 0.005); '
+                                     'k3: anchor z24 97011.4; z23 0.01 (chance 0.6)'}
+    rows = so.table_rows(None, values.get)
+    isolated = [r for r in rows if r['kind'] == 'isolated']
+    assert [r['copies'] for r in isolated] == [[['MDH_ECOLI', 2]], [['MDH_ECOLI', 1]]]
+    dimer, monomer = isolated
+    assert dimer['from_ms1'] and dimer['best'] and dimer['charge'] == 16 and dimer['k'] == 2
+    assert dimer['chance'] == 0.005 and dimer['found'] == {'15': 0.167, '17': 0.031}
+    assert dimer['mass'] == pytest.approx(2 * monomer['mass'])
+    assert not monomer['best']
+    # The decided test is not listed a second time among the larger complexes
+    assert [r['k'] for r in rows if r['kind'] == 'ms1'] == [3]

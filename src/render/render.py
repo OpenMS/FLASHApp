@@ -1441,6 +1441,51 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
               height=stoichiometry_view.table_height(len(rows), TABLE_HEIGHT))
 
 
+NATIVE_MS1_HEIGHT = 420
+
+
+def _render_native_ms1(file_manager, dataset_id, state_manager, key):
+    """The MS1 spectrum of a native run: the isolation window of the picked
+    spectrum, and each complex FLASHAnnotator found (the isolated ion and the
+    larger complexes) as a group of its charge-state peaks, labelled with its
+    mass, coloured by whether it is the isolated ion, a complex of identified
+    proteins or a mass fit only, with a picture of the complex above it."""
+    from src.render import stoichiometry_view
+
+    if not file_manager.result_exists(dataset_id, 'stoichiometry_ms1'):
+        st.info('This run has no MS1 spectrum of its native ions. Run a native sample with '
+                '**Stoichiometry of the isolated ion** on to fill this view.')
+        return
+    peaks = file_manager.get_results(dataset_id, ['stoichiometry_ms1'])['stoichiometry_ms1'] or []
+    if not peaks:
+        st.info('The MS1 spectrum of this run holds no peaks.')
+        return
+    rows = (file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry']
+            if file_manager.result_exists(dataset_id, 'stoichiometry') else None) or []
+    row = None
+    if rows:
+        frame = insight_data._scan_index_of(
+            file_manager, dataset_id, stoichiometry_view.table_frame(rows).lazy()
+        ).collect()
+        by_index = {i: r for i, r in zip(frame['scan_idx'].to_list(), rows) if i is not None}
+        row = by_index.get(state_manager.get_selection('scan'), rows[0])
+
+    component = _component(
+        DeconvolvedSpectrum, 'native_ms1', file_manager, dataset_id, ['stoichiometry_ms1'],
+        lambda: dict(
+            data=stoichiometry_view.native_frame(peaks).lazy(), view='annotated',
+            signal_column=None, title='MS1 spectrum of the native ions',
+            styling=spectrum_styling(), **_svg('native-ms1-spectrum'),
+        ),
+    )
+    if row is not None and hasattr(component, 'set_isolation_window'):
+        component.set_isolation_window(row.get('IsolationLow'), row.get('IsolationHigh'), row.get('IonMz'))
+    if row is not None and hasattr(component, 'set_peak_groups'):
+        groups, legend = stoichiometry_view.native_peak_groups(row, peaks)
+        component.set_peak_groups(groups, legend=legend)
+    component(key=f'{key}_native_ms1_{dataset_id}', state_manager=state_manager, height=NATIVE_MS1_HEIGHT)
+
+
 INSPECT_LABEL = 'Inspect this spectrum in Match fragments'
 
 
@@ -1504,6 +1549,9 @@ def _draw_cell(comp_name, file_manager, dataset_id, tool, state_manager, key, on
         return
     if comp_name == 'stoichiometry':
         _render_stoichiometry(file_manager, dataset_id, state_manager, key)
+        return
+    if comp_name == 'native_ms1':
+        _render_native_ms1(file_manager, dataset_id, state_manager, key)
         return
     if comp_name == 'go_enrichment':
         from src.render import go_view
