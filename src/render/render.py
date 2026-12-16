@@ -1188,7 +1188,8 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     details = [f"based on {row['BasedOn']}"] if row.get('BasedOn') else []
     if row.get('Chance') is not None:
         details.insert(0, f"chance {row['Chance']:.2g}")
-    st.caption(' · '.join(details).capitalize(),
+    caption = ' · '.join(details)
+    st.caption(caption[:1].upper() + caption[1:],
                help='Chance: how likely a wrong composition fits this well. A high value means '
                     'the result deserves a closer look, not that it is wrong.')
     dark = getattr(getattr(st.context, 'theme', None), 'type', None) == 'dark'
@@ -1196,7 +1197,7 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
                     use_container_width=True, key=f'{key}_window', config={'displaylogo': False})
     st.caption('Shaded: the isolation window. Each tick is a composition that fits it, at the m/z '
                'its complex would have, labelled with its charge and mass difference (Da). '
-               'Blue: the one candidate; orange: one of several; magenta: decided by the MS1 '
+               'Blue: the one candidate; orange: one of several; magenta: decided or confirmed by the MS1 '
                'spectrum; grey: not chosen.')
     if len(rows) > 1:
         table = _component(

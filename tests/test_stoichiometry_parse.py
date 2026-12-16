@@ -52,9 +52,10 @@ def test_complex_rows_become_one_result():
              '2 GRPE_ECOLI + 1 DNAK_ECOLI', 21, 1, 112316.3, 0.99)
             for acc in ('sp|P09372|GRPE_ECOLI', 'sp|P0A6Y8|DNAK_ECOLI')]
     row = only(frame(*rows))
-    # MS1 multiple of 1: the isolation m/z result stands
+    # MS1 multiple of 1 with the same composition: the isolation m/z result,
+    # confirmed by the MS1 spectrum
     assert (row.Result, row.Charge, row.Chance, row.BasedOn) == (
-        '2 GRPE_ECOLI + 1 DNAK_ECOLI', 21, 0.3, so.BASED_ON_ISOLATION)
+        '2 GRPE_ECOLI + 1 DNAK_ECOLI', 21, 0.3, so.BASED_ON_CONFIRMED)
     assert row.Copies == {'P09372': 2, 'P0A6Y8': 1}
 
 
@@ -90,3 +91,16 @@ def test_names_and_accessions():
     assert so.uniprot_accession('sp|P61889|MDH_ECOLI') == 'P61889'
     assert so.uniprot_accession('AQPZ') is None
     assert so.parse_composition('2 GRPE_ECOLI + 1 DNAK_ECOLI') == {'GRPE_ECOLI': 2, 'DNAK_ECOLI': 1}
+
+
+def test_ms1_confirms_one_of_several_candidates():
+    rows = [(0, 1, acc, GRPE_DNAK_SEVERAL, 21, 33.8, '5348.5-5353.5', 0.31,
+             '2 GRPE_ECOLI + 1 DNAK_ECOLI', 21, 1, 112316.3, 0.99)
+            for acc in ('sp|P09372|GRPE_ECOLI', 'sp|P0A6Y8|DNAK_ECOLI')]
+    row = only(frame(*rows))
+    assert (row.Result, row.Charge, row.Chance) == ('2 GRPE_ECOLI + 1 DNAK_ECOLI', 21, 0.31)
+    assert row.BasedOn == so.BASED_ON_CONFIRMED and row.Status == 'single'
+    assert row.Copies == {'P09372': 2, 'P0A6Y8': 1}
+    # The other candidates stay listed, the confirmed one is marked
+    assert len(row.Candidates) == 3
+    assert [t['confirmed'] for t in row.Ticks] == [True, False, False]

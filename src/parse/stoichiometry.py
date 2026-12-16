@@ -11,7 +11,10 @@ one result per spectrum, by the rule FLASHAnnotator's authors give:
 * ``OligomerMS1Multiple`` > 1: the MS1 spectrum shows the isolated ion is a
   multiple of what the isolation m/z alone suggests; report the MS1
   composition, charge and chance.
-* otherwise the isolation m/z composition, charge and chance.
+* otherwise the isolation m/z composition, charge and chance. When the MS1
+  test kept a composition (``OligomerMS1Multiple`` 1) that is one of the
+  candidates, the result is that candidate, marked as confirmed by MS1; the
+  other candidates stay listed.
 
 ``OligomerComposition`` may list several candidates (``;``-separated, each as
 ``<composition> z<charge> (<mass difference>)``); all of them are kept.
@@ -30,6 +33,7 @@ UNDETERMINED = 'undetermined'
 # How a result was reached, as the Viewer names it
 BASED_ON_ISOLATION = 'isolation m/z'
 BASED_ON_MS1 = 'isolation m/z + MS1'
+BASED_ON_CONFIRMED = 'isolation m/z, confirmed by MS1'
 BASED_ON_NONE = 'none inside the window'
 
 RESULT_COLUMNS = [
@@ -148,7 +152,14 @@ def _scan_result(scan, rows):
             'mz': center - tick_delta / tick_charge,
             'label': f"{candidate['composition']} z{tick_charge} ({tick_delta:+.1f})",
             'source': 'isolation',
+            'composition': candidate['composition'],
         })
+
+    ms1_composition = get('OligomerMS1Composition')
+    ms1_copies = None if _is_blank(ms1_composition) else parse_composition(ms1_composition)
+    confirmed = None
+    if ms1_multiple == 1 and ms1_copies:
+        confirmed = next((c for c in candidates if parse_composition(c['composition']) == ms1_copies), None)
 
     if composition == UNDETERMINED or not composition:
         result, result_charge, result_chance = UNDETERMINED, None, None
@@ -167,6 +178,14 @@ def _scan_result(scan, rows):
                 'label': f'{result} z{result_charge} (MS1)',
                 'source': 'ms1',
             })
+    elif confirmed is not None:
+        result = confirmed['composition']
+        result_charge = confirmed['charge']
+        result_chance = chance
+        based_on, status = BASED_ON_CONFIRMED, 'single'
+        chosen = result
+        for tick in ticks:
+            tick['confirmed'] = tick['composition'] == result
     else:
         if len(candidates) > 1:
             result = '; '.join(f"{c['composition']} z{c['charge']}" for c in candidates)

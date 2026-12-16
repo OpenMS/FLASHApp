@@ -25,6 +25,7 @@ MS1 = '#c2188b'  # magenta: a result the MS1 spectrum decided
 RESULT_COLORS = {
     stoichiometry.BASED_ON_ISOLATION: MATCHED,
     stoichiometry.BASED_ON_MS1: MS1,
+    stoichiometry.BASED_ON_CONFIRMED: MS1,
     stoichiometry.BASED_ON_NONE: PEAK,
 }
 
@@ -34,6 +35,9 @@ def tick_color(row: dict, tick: dict) -> str:
     result is undetermined, magenta for the MS1 result."""
     if tick.get('source') == 'ms1':
         return MS1
+    if row.get('BasedOn') == stoichiometry.BASED_ON_CONFIRMED:
+        # MS1 confirmed this candidate; the others are grey
+        return MS1 if tick.get('confirmed') else PEAK
     if row.get('Status') == 'undetermined':
         return PEAK
     if row.get('Status') == 'several':
@@ -69,6 +73,8 @@ def figure(row: dict, dark: bool = False) -> go.Figure:
     if not xs:
         xs = [0.0, 1.0]
     span = max(max(xs) - min(xs), 1.0)
+    # Labels sit on a backing so the window's edge does not run through them
+    label_bg = 'rgba(255, 255, 255, 0.85)' if not dark else 'rgba(14, 17, 23, 0.85)'
     # Labels alternate between two heights so neighbours do not overlap
     for i, tick in enumerate(sorted(ticks, key=lambda t: t['mz'])):
         color = tick_color(row, tick)
@@ -80,17 +86,17 @@ def figure(row: dict, dark: bool = False) -> go.Figure:
         )
         fig.add_annotation(
             x=tick['mz'], y=height, text=tick['label'], showarrow=False, yanchor='bottom',
-            font=dict(color=color, size=12),
+            font=dict(color=color, size=12), bgcolor=label_bg, borderpad=2,
         )
     if low is not None and high is not None:
         fig.add_annotation(
             x=(low + high) / 2, y=1.0, yref='paper', yanchor='bottom', showarrow=False,
-            text=f'Isolation window {low:,.2f} to {high:,.2f} m/z', font=dict(size=11, color=PEAK),
+            text=f'Isolation window {low:.2f} to {high:.2f} m/z', font=dict(size=11, color=PEAK),
         )
     fig.update_layout(
         height=260, showlegend=False, margin=dict(l=20, r=20, t=40, b=50),
         xaxis=dict(title='m/z', range=[min(xs) - 0.25 * span, max(xs) + 0.25 * span],
-                   separatethousands=True, showgrid=False),
+                   tickformat='.1f', showgrid=False),
         yaxis=dict(visible=False, range=[0, 1.12], fixedrange=True),
     )
     return fig
