@@ -341,7 +341,9 @@ def composition_label(copies) -> str:
 
 def complex_icon(copies, colors: dict) -> str | None:
     """A small picture of a complex as an SVG data URI: one circle per
-    subunit, coloured by protein, on a ring (a single circle for a monomer)."""
+    subunit, coloured by protein, on a ring (a single circle for a monomer;
+    a dimer side by side, a trimer a triangle, a tetramer a square, and
+    always a ring from five subunits on)."""
     import base64
     import math
 
@@ -354,10 +356,13 @@ def complex_icon(copies, colors: dict) -> str | None:
     if n == 1:
         spots, radius = [(centre, centre)], 20.0
     else:
-        radius = max(5.0, min(14.0, 2.6 * 26 / n + 2))
+        # as large as the ring lets neighbours sit without touching
+        radius = max(4.0, min(14.0, 0.92 * math.pi * (centre - 2) / (n + math.pi)))
         ring = centre - radius - 2
-        spots = [(centre + ring * math.cos(2 * math.pi * i / n - math.pi / 2),
-                  centre + ring * math.sin(2 * math.pi * i / n - math.pi / 2)) for i in range(n)]
+        # a dimer lies flat and a tetramer is a square; from five on the ring starts at the top
+        start = -math.pi / 2 + {2: math.pi / 2, 4: math.pi / 4}.get(n, 0.0)
+        spots = [(centre + ring * math.cos(2 * math.pi * i / n + start),
+                  centre + ring * math.sin(2 * math.pi * i / n + start)) for i in range(n)]
     circles = ''.join(
         f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{radius:.1f}" fill="{colors.get(name, PROTEIN_COLORS[0])}" '
         f'stroke="#ffffff" stroke-width="1.5"/>'
@@ -385,31 +390,53 @@ def native_kind(table_row: dict) -> str:
     return NATIVE_WEAK if chance is None or chance > CHANCE_CUTOFF else NATIVE_COMPLEX
 
 
+NATIVE_GROUP_IDENTIFIER = 'native_complex'
+
+
+def native_group_id(scan, row_index: int) -> str:
+    """The id of the peak group of a row of a spectrum: ``<scan>:<row>``, the
+    value the native MS1 spectrum sets when its group is clicked."""
+    return f'{scan}:{int(row_index)}'
+
+
+def native_group_row(value, scan) -> int | None:
+    """The row of ``scan`` a clicked peak group names, or None."""
+    if not isinstance(value, str) or ':' not in value:
+        return None
+    picked_scan, _, index = value.rpartition(':')
+    if picked_scan != str(scan):
+        return None
+    try:
+        return int(index)
+    except ValueError:
+        return None
+
+
 def native_peak_groups(row: dict, peaks) -> tuple[list[dict], list[tuple[str, str]]]:
     """The peak groups and legend of the native MS1 spectrum of one spectrum.
 
     Each group is a complex: the MS1 peaks at its charge states (found as in
     the oligomer table, :func:`charge_states`), labelled with its mass in kDa,
-    with its composition on hover and a picture of it above the group."""
+    with its composition on hover and a picture of it above the group. Every
+    complex keeps all its peaks, also those another complex explains (k units
+    at k times the charge land where the unit does); openms-insight stacks
+    their labels. The picture stands above the isolated charge state of the
+    isolated ion (it has the MS2 spectrum), else above the most intense peak
+    of the group. Each group's id names its row (:func:`native_group_id`)."""
     colors = protein_colors(row)
-    groups, kinds, claimed, expected = [], [], set(), []
+    all_rows = row.get('Rows') or []
+    groups, kinds = [], []
     for r in native_rows(row):
+        index = next(i for i, t in enumerate(all_rows) if t is r)
         # The isolated ion is drawn where it was measured (its composition's
         # mass may be off by an adduct), its charge states from that mass
         measured = None
-        if r.get('kind') == 'isolated' and r.get('charge'):
+        isolated = r.get('kind') == 'isolated'
+        if isolated and r.get('charge'):
             measured = ((row['IonMz'] - PROTON) * int(r['charge']) if row.get('IonMz')
                         else row.get('IonMass'))
         states = charge_states(peaks, measured or r.get('mass'), r.get('charge'), r.get('k') or 1)
         found = [s for s in (states or {}).get('states', []) if s['found'] is not None]
-        # A peak belongs to the first complex that explains it (the isolated
-        # ion first), and so does the m/z of a state: k units at k times the
-        # charge land where the unit does. A larger complex whose charge states
-        # all fall there has nothing of its own to show
-        found = [s for s in found if s['peak'] not in claimed
-                 and not any(abs(s['mz'] - m) <= 2 * PEAK_TOLERANCE for m in expected)]
-        claimed |= {s['peak'] for s in found}
-        expected += [s['mz'] for s in found]
         if not found:
             continue
         kind = native_kind(r)
@@ -417,14 +444,18 @@ def native_peak_groups(row: dict, peaks) -> tuple[list[dict], list[tuple[str, st
         hover = f"{composition_label(r.get('copies'))} · {float(r['mass']):,.1f} Da"
         if r.get('chance') is not None:
             hover += f" · chance {r['chance']:.2g}"
-        groups.append({
+        group = {
+            'id': native_group_id(row.get('Scan'), index),
             'mzs': [s['peak'] for s in found],  # the peaks themselves, as openms-insight matches them
             'charges': [s['z'] for s in found],
             'label': f'{mass / 1000:.1f} kDa',
             'color': NATIVE_COLORS[kind],
             'hover': f'{kind}: {hover}',
             'image': complex_icon(r.get('copies'), colors),
-        })
+        }
+        if isolated and row.get('IonMz'):
+            group['anchor_mz'] = float(row['IonMz'])
+        groups.append(group)
         kinds.append(kind)
     legend = [(k, NATIVE_COLORS[k]) for k in NATIVE_COLORS if k in kinds]
     return groups, legend

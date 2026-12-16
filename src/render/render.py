@@ -1395,10 +1395,49 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     def chips_of(i, r):
         return _structure_chips(file_manager, r, names)
 
+    group_key = stoichiometry_view.NATIVE_GROUP_IDENTIFIER
+
+    def show_structure(i, source, quiet=False):
+        """Show structure ``source`` of row ``i`` in the Structure View; False
+        when the row has no identified proteoform to show it for."""
+        copies = stoichiometry_view.row_copies(table_rows[i], names)
+        protein = _proteoform_for(file_manager, dataset_id, row['Scan'], copies or {})
+        if not copies or protein is None:
+            if not quiet:
+                st.toast('No identified proteoform of this protein to show a structure for.')
+            return False
+        proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+        acc = proteins.loc[proteins['index'] == protein, 'accession'].iloc[0]
+        StructureStore(structure_dir(file_manager)).set_choice(structure_key(acc), source)
+        st.session_state[f'stoich_structure_{dataset_id}'] = {
+            'scan': row['Scan'], 'row': i, 'source': source,
+            'protein': protein, 'copies': copies,
+            'names': {a: n for n, a in names.items() if a},
+        }
+        state_manager.set_selection('protein', protein)
+        return True
+
+    # A complex clicked on the native MS1 spectrum opens its row here and its
+    # structure (the first one the row offers) in the Structure View
+    seen_key = f'stoich_native_seen_{dataset_id}'
+    clicked = state_manager.get_selection(group_key)
+    picked_row = stoichiometry_view.native_group_row(clicked, row['Scan'])
+    if picked_row is not None and picked_row < len(table_rows) and st.session_state.get(seen_key) != clicked:
+        st.session_state[seen_key] = clicked
+        chip = next((c['id'] for c in chips_of(picked_row, table_rows[picked_row]) or []
+                     if c.get('kind') != 'none'), None)
+        if chip is None or not show_structure(picked_row, chip, quiet=True):
+            # nothing to show in the Structure View: only the row is marked
+            st.session_state[f'stoich_structure_{dataset_id}'] = {
+                'scan': row['Scan'], 'row': picked_row, 'source': chip or '',
+                'protein': None, 'copies': None, 'names': None,
+            }
+        st.rerun()
+
     override = _stoichiometry_override(dataset_id)
     selected = None
     if override and str(override.get('scan')) == str(row['Scan']) \
-            and override.get('protein') == state_manager.get_selection('protein'):
+            and override.get('protein') in (None, state_manager.get_selection('protein')):
         selected = (override['row'], override['source'])
     payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected,
                                                  calibration_ppm=settings.get('calibration_ppm', 0.0))
@@ -1411,21 +1450,12 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
             settings['picks'][adducts.pick_key(dataset_id, row['Scan'], action['row'])] = action['index']
             adducts.save_settings(workflow_dir, settings)
             return True
-        r = table_rows[action['row']]
-        copies = stoichiometry_view.row_copies(r, names)
-        protein = _proteoform_for(file_manager, dataset_id, row['Scan'], copies or {})
-        if not copies or protein is None:
-            st.toast('No identified proteoform of this protein to show a structure for.')
+        if not show_structure(action['row'], action['id']):
             return False
-        proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
-        acc = proteins.loc[proteins['index'] == protein, 'accession'].iloc[0]
-        StructureStore(structure_dir(file_manager)).set_choice(structure_key(acc), action['id'])
-        st.session_state[f'stoich_structure_{dataset_id}'] = {
-            'scan': row['Scan'], 'row': action['row'], 'source': action['id'],
-            'protein': protein, 'copies': copies,
-            'names': {a: n for n, a in names.items() if a},
-        }
-        state_manager.set_selection('protein', protein)
+        # the spectrum highlights the complex whose structure is shown
+        group = stoichiometry_view.native_group_id(row['Scan'], action['row'])
+        st.session_state[seen_key] = group
+        state_manager.set_selection(group_key, group)
         return True
 
     oligomers = oligomer_table(cache_id=f'stoichiometry_{dataset_id}', settings_label='Adducts')
@@ -1482,7 +1512,8 @@ def _render_native_ms1(file_manager, dataset_id, state_manager, key):
         component.set_isolation_window(row.get('IsolationLow'), row.get('IsolationHigh'), row.get('IonMz'))
     if row is not None and hasattr(component, 'set_peak_groups'):
         groups, legend = stoichiometry_view.native_peak_groups(row, peaks)
-        component.set_peak_groups(groups, legend=legend)
+        component.set_peak_groups(groups, legend=legend,
+                                  identifier=stoichiometry_view.NATIVE_GROUP_IDENTIFIER)
     component(key=f'{key}_native_ms1_{dataset_id}', state_manager=state_manager, height=NATIVE_MS1_HEIGHT)
 
 

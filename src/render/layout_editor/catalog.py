@@ -167,8 +167,9 @@ DECONV_DEFAULT_LAYOUT = [['ms1_deconv_heat_map'], ['scan_table', 'mass_table'],
 # identifications, browsed protein by protein.
 # The raw and the deconvolved spectrum below the sequence view show the
 # fragment ions it matched.
-TNT_NATIVE_LAYOUT = [['native_ms1'], ['protein_table'], ['stoichiometry', 'structure_view'], ['sequence_view'],
-                     ['anno_spectrum', 'deconv_spectrum'], ['tag_table'], ['combined_spectrum']]
+TNT_NATIVE_LAYOUT = [['native_ms1'], ['stoichiometry', 'structure_view'], ['sequence_view'],
+                     ['anno_spectrum', 'deconv_spectrum'], ['tag_table'], ['combined_spectrum'],
+                     ['protein_table']]
 TNT_LYSATE_LAYOUT = [
     # Two tables per row: three side by side left each too narrow to read
     ['protein_group_table', 'proteoform_table'],

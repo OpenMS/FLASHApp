@@ -323,17 +323,26 @@ def test_native_rows_and_kinds():
 def test_native_peak_groups_label_measured_masses():
     monomer = 32337.0
     peaks = _peaks_for(2 * monomer, [15, 16, 17]) + _peaks_for(4 * monomer, [29, 31])
-    row = {'IonMz': (2 * monomer + 16 * stoichiometry.PROTON) / 16, 'Rows': [
+    row = {'Scan': 7, 'IonMz': (2 * monomer + 16 * stoichiometry.PROTON) / 16, 'Rows': [
         {'kind': 'isolated', 'best': True, 'copies': [['P61889|MDH_ECOLI', 2]], 'charge': 16,
          'mass': 2 * monomer, 'chance': 0.005, 'k': 2},
         {'kind': 'ms1', 'copies': [['P61889|MDH_ECOLI', 4]], 'charge': 31, 'mass': 4 * monomer,
          'chance': 0.3, 'k': 4},
-        # Its only charge state falls on the dimer's 16+ peak, which the dimer explains
+        # Its only charge state falls on the dimer's 16+ peak: it shares that peak
         {'kind': 'ms1', 'copies': [['P61889|MDH_ECOLI', 3]], 'charge': 24, 'mass': 3 * monomer,
          'chance': 1.0, 'k': 3},
     ]}
     groups, legend = stoichiometry_view.native_peak_groups(row, peaks)
-    assert [g['label'] for g in groups] == ['64.7 kDa', '129.3 kDa']
+    assert [g['label'] for g in groups] == ['64.7 kDa', '129.3 kDa', '97.0 kDa']
+    # every complex keeps its peaks, also those it shares with another
+    assert set(groups[2]['mzs']) <= set(groups[0]['mzs'])
+    # ids name the rows, so a click opens the row; the isolated ion's picture
+    # stands above its isolated charge state
+    assert [g['id'] for g in groups] == ['7:0', '7:1', '7:2']
+    assert groups[0]['anchor_mz'] == row['IonMz'] and 'anchor_mz' not in groups[1]
+    assert stoichiometry_view.native_group_row('7:2', 7) == 2
+    assert stoichiometry_view.native_group_row('8:2', 7) is None
+    assert stoichiometry_view.native_group_row(None, 7) is None
     assert 16 in groups[0]['charges'] and len(groups[0]['mzs']) == len(groups[0]['charges'])
     assert groups[0]['color'] == stoichiometry_view.NATIVE_COLORS[stoichiometry_view.NATIVE_ISOLATED]
     assert groups[0]['hover'].startswith('Isolated ion: 2×')
@@ -347,5 +356,10 @@ def test_complex_icon_and_native_frame():
     svg = base64.b64decode(icon.split(',', 1)[1]).decode()
     assert svg.count('<circle') == 3 and svg.count('#111111') == 2
     assert stoichiometry_view.complex_icon([], {}) is None
+    # a dimer lies side by side; from five subunits on they sit on a ring
+    dimer = base64.b64decode(stoichiometry_view.complex_icon([['A', 2]], {}).split(',', 1)[1]).decode()
+    assert dimer.count('cy="32.0"') == 2
+    ring = base64.b64decode(stoichiometry_view.complex_icon([['A', 6]], {}).split(',', 1)[1]).decode()
+    assert ring.count('<circle') == 6
     frame = stoichiometry_view.native_frame([[500.0, 2.0], [400.0, 1.0]])
     assert frame['peak_mz'][0].to_list() == [400.0, 500.0] and frame['masses'][0].to_list() == []
