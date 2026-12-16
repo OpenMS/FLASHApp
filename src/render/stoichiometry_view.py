@@ -142,3 +142,109 @@ def table_settings(spectrum: str = 'scan') -> dict:
 
 def table_height(rows: int, most: int = 376) -> int:
     return min(most, 124 + 34 * max(rows, 1))
+
+
+# --- The oligomer table (src/render/stoichiometry_table) ---------------------
+
+PROTON = 1.007276
+PEAK_TOLERANCE = 0.6  # m/z: a charge state is found when a peak lies this close
+PEAK_FLOOR = 0.005  # ... and holds at least this share of the base peak
+STATES_AROUND = 3  # charge states drawn on each side of the row's charge
+SPECTRUM_PEAKS = 400  # most peaks sent per mini spectrum
+
+# One colour per protein, in the order the complex names them
+PROTEIN_COLORS = ['#3157e9', '#ff7501', '#14a37f', '#c0189a', '#8a5cf6', '#0ea5b7']
+
+
+def window_peak(peaks, low, high):
+    """m/z of the most intense MS1 peak inside the isolation window, or None."""
+    inside = [p for p in peaks or [] if low is not None and high is not None and low <= p[0] <= high]
+    return max(inside, key=lambda p: p[1])[0] if inside else None
+
+
+def charge_states(peaks, mass, charge, k=1):
+    """The mini spectrum of one row: the MS1 peaks around the charge states
+    ``charge - 3`` … ``charge + 3`` of ``mass`` and, per state, where it is
+    expected and the peak found there (None when none is).
+
+    ``role`` is 'own' for the row's charge, 'shared' for a state of a complex of
+    ``k`` units that the smaller unit has too (its charge a multiple of ``k``),
+    else 'state'."""
+    if not peaks or mass is None or not charge:
+        return None
+    charge = int(charge)
+    expected = {z: (mass + z * PROTON) / z for z in range(charge - STATES_AROUND, charge + STATES_AROUND + 1)
+                if z > 0}
+    low, high = min(expected.values()), max(expected.values())
+    pad = (high - low) * 0.06 + 2
+    low, high = low - pad, high + pad
+    base = max(p[1] for p in peaks) or 1.0
+    shown = [p for p in peaks if low <= p[0] <= high]
+    if len(shown) > SPECTRUM_PEAKS:
+        shown = sorted(sorted(shown, key=lambda p: -p[1])[:SPECTRUM_PEAKS])
+    states = []
+    for z, mz in expected.items():
+        near = [p for p in peaks if abs(p[0] - mz) <= PEAK_TOLERANCE and p[1] > PEAK_FLOOR * base]
+        hit = max(near, key=lambda p: p[1]) if near else None
+        role = 'own' if z == charge else 'shared' if k > 1 and z % k == 0 else 'state'
+        states.append({'z': z, 'mz': round(mz, 3), 'found': None if hit is None else round(hit[1], 1),
+                       'role': role})
+    top = max([p[1] for p in shown] + [s['found'] or 0 for s in states] + [1.0])
+    return {'low': round(low, 3), 'high': round(high, 3), 'top': top,
+            'peaks': [[round(m, 3), round(i, 1)] for m, i in shown], 'states': states}
+
+
+def protein_colors(row) -> dict:
+    """{protein name: colour}, one colour per protein of the spectrum."""
+    names = list((row.get('Accessions') or {}).keys())
+    for r in row.get('Rows') or []:
+        names += [name for name, _ in r.get('copies') or []]
+    return {name: PROTEIN_COLORS[i % len(PROTEIN_COLORS)] for i, name in enumerate(dict.fromkeys(names))}
+
+
+def row_copies(table_row, accessions) -> dict | None:
+    """{UniProt accession: copies} of a table row, None when a protein has no accession."""
+    copies = {}
+    for name, n in table_row.get('copies') or []:
+        acc = (accessions or {}).get(name)
+        if not acc:
+            return None
+        copies[acc] = copies.get(acc, 0) + int(n)
+    return copies or None
+
+
+def table_payload(row, peaks, fits_of, chips_of, picked=None, selected=None) -> dict:
+    """What the oligomer table draws for one spectrum.
+
+    ``fits_of(i, table_row)`` returns (fits, picked index) of a row (see
+    ``adducts.explain``), ``chips_of(i, table_row)`` its structure chips
+    (``[{'id', 'label', 'kind', 'title'}]``, kind 'complex', 'pdb', 'alphafold'
+    or 'none'), ``selected`` the (row, chip id) shown in the structure view."""
+    low, high = row.get('IsolationLow'), row.get('IsolationHigh')
+    colors = protein_colors(row)
+    rows = []
+    for i, r in enumerate(row.get('Rows') or []):
+        z = r.get('charge')
+        mass = r.get('mass')
+        mz = (mass + z * PROTON) / z if mass is not None and z else None
+        fits, pick = fits_of(i, r)
+        shown = fits[pick] if fits and pick is not None and pick >= 0 else None
+        rows.append({
+            'kind': r.get('kind'), 'k': r.get('k') or 1,
+            'copies': [[name, n, colors.get(name, PROTEIN_COLORS[0])] for name, n in r.get('copies') or []],
+            'composition': r.get('composition'), 'charge': z, 'mass': mass, 'delta': r.get('delta'),
+            'chance': r.get('chance'), 'best': bool(r.get('best')), 'inside': r.get('inside', True),
+            # where the bare complex sits in the window, and with the picked adducts
+            'mz': None if mz is None or r.get('kind') != 'isolated' else round(mz, 3),
+            'shifted': None if shown is None or mz is None or not z or r.get('kind') != 'isolated'
+            else round(mz + shown['mass'] / z, 3),
+            'fits': fits, 'pick': pick,
+            'spectrum': charge_states(peaks, mass, z, r.get('k') or 1),
+            'chips': chips_of(i, r),
+        })
+    return {
+        'scan': row.get('Scan'), 'low': low, 'high': high,
+        'peak': window_peak(peaks, low, high), 'has_ms1': bool(peaks),
+        'headline': result_text(row), 'chance': row.get('Chance'),
+        'rows': rows, 'selected': list(selected) if selected else None,
+    }

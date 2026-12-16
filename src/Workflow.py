@@ -733,6 +733,13 @@ class TopDownWorkflow(WorkflowManager):
         params = dict(annotator_params, oligomer='true')
         if not self.executor.run_topp('FLASHAnnotator', input_output=io, custom_params=params):
             self.logger.log(f'The stoichiometry of {current_base} could not be found; the run goes on without it.')
+            return
+        if ms1 is not None:
+            # The Viewer draws the charge states of each composition from these peaks
+            try:
+                stoichiometry.write_peaks(stoichiometry.ms1_peaks(ms1), join(folder_path, 'oligomer_ms1.tsv'))
+            except Exception as error:  # pylint: disable=broad-except
+                self.logger.log(f'The MS1 peaks of {basename(str(ms1))} could not be kept: {error}')
 
     def _parse(self, dataset_id, identify):
         """Turn the stored outputs of a run into the Viewer's tables."""
@@ -761,6 +768,10 @@ class TopDownWorkflow(WorkflowManager):
         if stored.get('stoichiometry_tsv'):
             results = stoichiometry.read_stoichiometry(stored['stoichiometry_tsv'])
             self.file_manager.store_data(dataset_id, 'stoichiometry', results.to_dict('records'))
+        peaks = self.file_manager.get_results(dataset_id, ['oligomer_ms1_tsv'], partial=True)
+        if peaks.get('oligomer_ms1_tsv'):
+            self.file_manager.store_data(dataset_id, 'stoichiometry_ms1',
+                                         stoichiometry.read_peaks(peaks['oligomer_ms1_tsv']))
 
     def _prepare_go_terms(self, dataset_ids):
         """Look up the GO terms of the identified proteins and store each

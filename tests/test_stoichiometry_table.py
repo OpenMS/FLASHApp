@@ -1,0 +1,264 @@
+"""The oligomer table: adduct fits and their settings (src/render/adducts.py),
+its data (src/render/stoichiometry_view.py), the actions it sends back
+(src/render/stoichiometry_table) and the structure it picks."""
+import json
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.parse import stoichiometry
+from src.render import adducts, stoichiometry_view
+from src.render.structure import StructureStore, apply_structure_action
+
+UNITS = [{'name': 'Na⁺', 'mass': 21.982}, {'name': 'K⁺', 'mass': 37.956}]
+
+
+# ---- adducts.explain -------------------------------------------------------
+
+def test_explain_bare_within_tolerance():
+    assert adducts.explain(-1.0, UNITS) == [{'label': 'bare', 'n': 0, 'mass': 0.0, 'error': -1.0}]
+
+
+def test_explain_unknown_and_lighter():
+    assert adducts.explain(None, UNITS) is None
+    assert adducts.explain(float('nan'), UNITS) is None
+    assert adducts.explain(-40.0, UNITS) == []
+
+
+def test_explain_combinations_sorted_by_units():
+    fits = adducts.explain(2 * 21.982 + 37.956 + 0.4, UNITS, tolerance=1.0)
+    assert fits[0]['label'] == '2 Na⁺ + K⁺'
+    assert fits[0]['n'] == 3
+    assert fits[0]['error'] == pytest.approx(0.4, abs=0.01)
+    assert [f['n'] for f in fits] == sorted(f['n'] for f in fits)
+
+
+def test_explain_respects_max_units():
+    assert adducts.explain(4 * 21.982, UNITS, tolerance=0.5, max_units=3) == []
+    assert adducts.explain(4 * 21.982, UNITS, tolerance=0.5, max_units=4)[0]['label'] == '4 Na⁺'
+
+
+def test_explain_skips_bad_units():
+    assert adducts.explain(21.98, [{'name': 'x'}, {'mass': 'a', 'name': 'y'}] + UNITS,
+                           tolerance=0.1)[0]['label'] == 'Na⁺'
+
+
+# ---- ligands from UniProt --------------------------------------------------
+
+def test_ligand_names_cofactors_binding_sites_and_atp():
+    entry = {
+        'comments': [{'type': 'COFACTOR', 'cofactors': [
+            {'name': 'Zn(2+)', 'dbReference': {'type': 'ChEBI', 'id': 'CHEBI:29105'}}]}],
+        'features': [{'type': 'BINDING', 'ligand': {
+            'name': 'NAD(+)', 'dbReference': {'name': 'ChEBI', 'id': 'CHEBI:57540'}}},
+            {'type': 'DOMAIN'}],
+        'keywords': [{'value': 'ATP-binding'}],
+    }
+    names = adducts._ligand_names(entry)
+    assert names['Zn(2+)'] == 'CHEBI:29105'
+    assert names['NAD(+)'] == 'CHEBI:57540'
+    assert {'ATP', 'ADP'} <= set(names)
+
+
+class _Response:
+    def __init__(self, data):
+        self._data = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._data
+
+
+class _Session:
+    def __init__(self, routes):
+        self.routes = routes
+
+    def get(self, url, **_):
+        return _Response(self.routes[url])
+
+
+def test_fetch_ligands_with_chebi_masses():
+    protein = {'features': [{'type': 'BINDING', 'ligand': {
+        'name': 'NAD(+)', 'dbReference': {'name': 'ChEBI', 'id': 'CHEBI:57540'}}}]}
+    session = _Session({
+        adducts.PROTEINS_API.format(accession='P61889'): protein,
+        # NAD(1-) as ChEBI gives it: the proton comes back
+        adducts.CHEBI_API.format(id='57540'): {'chemical_data': {'monoisotopic_mass': '662.1019', 'charge': -1}},
+    })
+    ligands = adducts.fetch_ligands('sp|P61889|MDH_ECOLI', session=session)
+    assert ligands == [{'name': 'NAD(+)', 'mass': pytest.approx(663.109, abs=0.001), 'chebi': '57540'}]
+
+
+# ---- settings --------------------------------------------------------------
+
+def test_validate_clamps_and_drops_bad_values():
+    s = adducts.validate({'tolerance': 500, 'max_units': 0, 'custom': [
+        {'name': 'Mg', 'mass': 22}, {'name': '', 'mass': 1}, {'name': 'neg', 'mass': -3}, 'x'],
+        'picks': {'a|1|0': 2, 'b|1|0': True, 'c|1|0': 'x'}})
+    assert s['tolerance'] == 50.0
+    assert s['max_units'] == 1
+    assert s['custom'] == [{'name': 'Mg', 'mass': 22.0, 'on': True}]
+    assert s['picks'] == {'a|1|0': 2}
+    assert adducts.validate({'tolerance': 'x'})['tolerance'] == adducts.DEFAULTS['tolerance']
+
+
+def test_settings_round_trip(tmp_path):
+    s = adducts.load_settings(tmp_path)
+    assert s == adducts.default_settings()
+    s['custom'] = [{'name': 'Mg²⁺', 'mass': 21.969, 'on': True}]
+    s = adducts.store_ligands(s, 'sp|P61889|MDH_ECOLI', [{'name': 'NAD(+)', 'mass': 663.109, 'chebi': '57540'}])
+    adducts.save_settings(tmp_path, s)
+    again = adducts.load_settings(tmp_path)
+    assert again['custom'] == s['custom']
+    assert again['ligands']['P61889'][0]['name'] == 'NAD(+)'
+    assert adducts.missing_ligands(again, ['sp|P61889|MDH_ECOLI', 'P09372']) == ['P09372']
+
+
+def test_units_for_only_ticked_and_own_ligands():
+    s = adducts.default_settings()
+    s['common'][0]['on'] = False
+    s['ligands'] = {'P61889': [{'name': 'NAD(+)', 'mass': 663.1, 'on': True}],
+                    'P09372': [{'name': 'ATP', 'mass': 507.0, 'on': True}]}
+    names = {u['name'] for u in adducts.units_for(s, ['sp|P61889|MDH_ECOLI'])}
+    assert 'NAD(+)' in names and 'ATP' not in names and 'Na⁺' not in names
+
+
+def test_store_ligands_keeps_ticks():
+    s = adducts.store_ligands(adducts.default_settings(), 'P61889', [{'name': 'NAD(+)', 'mass': 663.1}])
+    s['ligands']['P61889'][0]['on'] = False
+    s = adducts.store_ligands(s, 'P61889', [{'name': 'NAD(+)', 'mass': 663.1}, {'name': 'X', 'mass': 9}])
+    assert [u['on'] for u in s['ligands']['P61889']] == [False, True]
+
+
+def test_picked():
+    s = adducts.default_settings()
+    fits = [{'label': 'a'}, {'label': 'b'}]
+    assert adducts.picked(s, 'd', 1, 0, None) is None
+    assert adducts.picked(s, 'd', 1, 0, fits) == 0
+    s['picks'][adducts.pick_key('d', 1, 0)] = -1
+    assert adducts.picked(s, 'd', 1, 0, fits) == -1
+    s['picks'][adducts.pick_key('d', 1, 0)] = 5
+    assert adducts.picked(s, 'd', 1, 0, fits) == 0
+
+
+# ---- the table's data ------------------------------------------------------
+
+MASS = 32317.0  # one MDH
+
+
+def _peaks(mass, charges, intensity=1000.0):
+    return sorted([[(mass + z * stoichiometry_view.PROTON) / z, intensity] for z in charges]
+                  + [[500.0, 5.0], [9000.0, 5.0]])
+
+
+def test_window_peak():
+    peaks = [[100.0, 5.0], [101.0, 50.0], [102.0, 20.0], [200.0, 999.0]]
+    assert stoichiometry_view.window_peak(peaks, 100.5, 102.5) == 101.0
+    assert stoichiometry_view.window_peak(peaks, 300, 400) is None
+    assert stoichiometry_view.window_peak(peaks, None, 400) is None
+
+
+def test_charge_states_found_missing_and_shared():
+    dimer = 2 * MASS
+    peaks = _peaks(dimer, [15, 16, 18])
+    sp = stoichiometry_view.charge_states(peaks, dimer, 16, k=2)
+    states = {s['z']: s for s in sp['states']}
+    assert set(states) == set(range(13, 20))
+    assert states[16]['role'] == 'own' and states[16]['found'] == 1000.0
+    assert states[18]['role'] == 'shared' and states[18]['found'] == 1000.0
+    assert states[17]['role'] == 'state' and states[17]['found'] is None
+    assert sp['low'] < states[19]['mz'] and sp['high'] > states[13]['mz']
+    assert stoichiometry_view.charge_states([], dimer, 16) is None
+    assert stoichiometry_view.charge_states(peaks, None, 16) is None
+
+
+def _spectrum_row():
+    return {
+        'Scan': 1, 'IsolationLow': 4040.0, 'IsolationHigh': 4045.0, 'Chance': 0.005,
+        'Accessions': {'MDH': 'P61889'},
+        'Rows': [
+            {'kind': 'isolated', 'copies': [['MDH', 1]], 'composition': '1 MDH', 'charge': 8,
+             'mass': MASS + 22.0, 'delta': 22.0, 'chance': 0.0, 'best': True, 'k': 1},
+            {'kind': 'ms1', 'copies': [['MDH', 2]], 'composition': '2 MDH', 'charge': 16,
+             'mass': 2 * MASS, 'delta': None, 'chance': 0.005, 'k': 2, 'inside': False},
+        ],
+    }
+
+
+def test_table_payload():
+    row = _spectrum_row()
+    peaks = _peaks(MASS, [7, 8, 9]) + [[4041.0, 3000.0]]
+    fits = [{'label': 'Na⁺', 'n': 1, 'mass': 21.982, 'error': 0.02}]
+    payload = stoichiometry_view.table_payload(
+        row, sorted(peaks), lambda i, r: (fits, 0) if i == 0 else (None, None),
+        lambda i, r: [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold'}], selected=(1, 'alphafold'))
+    first, second = payload['rows']
+    assert payload['peak'] == 4041.0 and payload['has_ms1']
+    assert payload['selected'] == [1, 'alphafold']
+    assert first['copies'] == [['MDH', 1, stoichiometry_view.PROTEIN_COLORS[0]]]
+    assert first['mz'] == pytest.approx((MASS + 22.0 + 8 * stoichiometry_view.PROTON) / 8, abs=0.001)
+    assert first['shifted'] == pytest.approx(first['mz'] + 21.982 / 8, abs=0.001)
+    assert second['mz'] is None and second['shifted'] is None and second['inside'] is False
+    assert second['spectrum']['states'][3]['role'] == 'own'
+
+
+def test_row_copies_and_colors():
+    row = _spectrum_row()
+    row['Rows'].append({'copies': [['GrpE', 2], ['DnaK', 1]]})
+    colors = stoichiometry_view.protein_colors(row)
+    assert list(colors) == ['MDH', 'GrpE', 'DnaK']
+    assert len(set(colors.values())) == 3
+    assert stoichiometry_view.row_copies({'copies': [['MDH', 2]]}, {'MDH': 'P61889'}) == {'P61889': 2}
+    assert stoichiometry_view.row_copies({'copies': [['X', 1]]}, {'MDH': 'P61889'}) is None
+
+
+# ---- actions from the table ------------------------------------------------
+
+@pytest.fixture
+def table_module(monkeypatch):
+    import src.render.stoichiometry_table as module
+    fake = MagicMock()
+    fake.session_state = {}
+    monkeypatch.setattr(module, 'st', fake)
+    return module, fake
+
+
+def test_new_action(table_module):
+    module, _ = table_module
+    new = module.new_action
+    assert new({'nonce': 1, 'action': 'pdb', 'row': 0, 'source': 'alphafold'}, 'k', 2) == \
+        {'action': 'pdb', 'row': 0, 'source': 'alphafold'}
+    # the same nonce again is not a new click
+    assert new({'nonce': 1, 'action': 'pdb', 'row': 0, 'source': 'alphafold'}, 'k', 2) is None
+    assert new({'nonce': 2, 'action': 'fit', 'row': 1, 'index': -1}, 'k', 2) == {'action': 'fit', 'row': 1, 'index': -1}
+    assert new({'nonce': 3, 'action': 'fit', 'row': 1, 'index': -2}, 'k', 2) is None
+    assert new({'nonce': 4, 'action': 'pdb', 'row': 2, 'source': 'alphafold'}, 'k', 2) is None
+    assert new({'nonce': 5, 'action': 'delete', 'row': 0}, 'k', 2) is None
+    assert new(None, 'k', 2) is None
+
+
+# ---- structure the chips pick ----------------------------------------------
+
+@pytest.mark.parametrize('source, ok', [
+    ('complex:3hhp:1', True), ('complex:5kka:2', True), ('pdb:9wxs:A', True),
+    ('alphafold', True), ('complex:3hhp', False), ('complex:3hhp:1;rm', False),
+])
+def test_chip_sources_are_accepted(tmp_path, source, ok):
+    store = StructureStore(tmp_path)
+    changed, _ = apply_structure_action(store, {'op': 'source', 'accession': 'sp|P61889|MDH_ECOLI', 'source': source})
+    assert changed is ok
+
+
+# ---- MS1 peaks file --------------------------------------------------------
+
+def test_peaks_round_trip(tmp_path):
+    peaks = [[1000.5, 12.0], [2000.25, 3.5]]
+    path = tmp_path / 'oligomer_ms1.tsv'
+    stoichiometry.write_peaks(peaks, path)
+    assert stoichiometry.read_peaks(path) == peaks
+    assert stoichiometry.read_peaks(tmp_path / 'missing.tsv') == []
+    (tmp_path / 'empty.tsv').write_text('')
+    assert stoichiometry.read_peaks(tmp_path / 'empty.tsv') == []
+    json.dumps(peaks)

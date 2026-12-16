@@ -39,13 +39,17 @@ BASED_ON_NONE = 'none inside the window'
 RESULT_COLUMNS = [
     'Scan', 'Result', 'Charge', 'Chance', 'BasedOn', 'Status',
     'Candidates', 'IsolationLow', 'IsolationHigh', 'Accessions',
-    'Copies', 'Ticks',
+    'Copies', 'Ticks', 'IonMz', 'IonMass', 'Rows',
 ]
 
 _CANDIDATE = re.compile(
     r'^\s*(?P<composition>.+?)\s+z(?P<charge>\d+)\s*\((?P<delta>[+-]?[\d.]+)\)\s*$'
 )
 _PART = re.compile(r'(\d+)\s+(\S+)')
+_EVIDENCE = re.compile(
+    r'k(?P<k>\d+):\s*anchor\s+z(?P<charge>\d+)\s+(?P<mass>[\d.]+);\s*(?P<found>.*?)\s*\(chance\s+(?P<chance>[\d.eE+-]+)\)'
+)
+_FOUND = re.compile(r'z(\d+)\s+([\d.eE+-]+)')
 
 
 def _is_blank(value):
@@ -100,6 +104,103 @@ def parse_candidates(text, charge=None, delta=None):
         else:
             candidates.append({'composition': part, 'charge': charge, 'delta': delta})
     return candidates
+
+
+def parse_evidence(text):
+    """``OligomerMS1Evidence`` -> one dict per tested multiple ``k``: the
+    anchor charge and mass, the other charge states found with their scores
+    and the chance. ``"k2: anchor z16 64674.3; z15 0.167 z17 0.031 (chance
+    0.005); ..."`` -> ``[{'k': 2, 'charge': 16, 'mass': 64674.3, 'found':
+    {15: 0.167, 17: 0.031}, 'chance': 0.005}, ...]``."""
+    if _is_blank(text):
+        return []
+    tests = []
+    for match in _EVIDENCE.finditer(str(text)):
+        tests.append({
+            'k': int(match.group('k')),
+            'charge': int(match.group('charge')),
+            'mass': float(match.group('mass')),
+            'found': {int(z): float(score) for z, score in _FOUND.findall(match.group('found'))},
+            'chance': float(match.group('chance')),
+        })
+    return tests
+
+
+def _copies_list(composition, times=1):
+    """``"2 GRPE_ECOLI + 1 DNAK_ECOLI"`` -> ``[['GRPE_ECOLI', 2], ['DNAK_ECOLI', 1]]``
+    in the order written, each count multiplied by ``times``."""
+    copies = []
+    for count, name in _PART.findall(str(composition or '')):
+        copies.append([name, int(count) * times])
+    return copies
+
+
+def _composition_text(copies):
+    return ' + '.join(f'{count} {name}' for name, count in copies)
+
+
+def table_rows(first, get):
+    """The rows the stoichiometry table shows for one spectrum: every
+    composition that fits the isolation m/z (when none fits, the closest one,
+    marked outside the window), then each larger complex the MS1 spectrum was
+    tested for. ``get(column)`` reads the spectrum's oligomer columns."""
+    composition = '' if _is_blank(get('OligomerComposition')) else str(get('OligomerComposition')).strip()
+    charge = _number(get('OligomerCharge'), int)
+    delta = _number(get('MassDifference'))
+    low, high = parse_window(get('IsolationWindow'))
+    center = (low + high) / 2 if low is not None else None
+    chance = _number(get('OligomerChance'))
+    best_text = '' if _is_blank(get('OligomerBest')) else str(get('OligomerBest')).strip()
+    ms1_multiple = _number(get('OligomerMS1Multiple'), int) or 0
+
+    rows = []
+    if composition and composition != UNDETERMINED:
+        candidates = parse_candidates(composition, charge, delta)
+        inside = True
+    elif best_text:
+        candidates = [{'composition': best_text, 'charge': charge, 'delta': delta}]
+        inside = False
+    else:
+        candidates = []
+        inside = False
+    best_copies = parse_composition(best_text) if best_text else (
+        parse_composition(candidates[0]['composition']) if candidates else {})
+    for candidate in candidates:
+        copies = _copies_list(candidate['composition'])
+        is_best = parse_composition(candidate['composition']) == best_copies
+        # Each candidate has its own charge, so its own ion mass at the window centre
+        mass = None
+        if center is not None and candidate['charge'] and candidate['delta'] is not None:
+            mass = round((center - PROTON) * candidate['charge'] - candidate['delta'], 2)
+        rows.append({
+            'kind': 'isolated',
+            'copies': copies,
+            'composition': _composition_text(copies),
+            'charge': candidate['charge'],
+            'mass': mass,
+            'delta': candidate['delta'],
+            'chance': chance if is_best else None,
+            'inside': inside,
+            'best': is_best and ms1_multiple <= 1 and inside,
+            'k': 1,
+        })
+    base = _copies_list(best_text) if best_text else (rows[0]['copies'] if rows else [])
+    for test in parse_evidence(get('OligomerMS1Evidence')):
+        copies = [[name, count * test['k']] for name, count in base]
+        rows.append({
+            'kind': 'ms1',
+            'copies': copies,
+            'composition': _composition_text(copies),
+            'charge': test['charge'],
+            'mass': test['mass'],
+            'delta': None,
+            'chance': test['chance'],
+            'inside': None,
+            'best': test['k'] == ms1_multiple and ms1_multiple > 1,
+            'k': test['k'],
+            'found': {str(z): score for z, score in test['found'].items()},
+        })
+    return rows
 
 
 def protein_name(accession):
@@ -217,6 +318,9 @@ def _scan_result(scan, rows):
         'Accessions': {name: acc for name, acc in names.items()},
         'Copies': copies,
         'Ticks': ticks,
+        'IonMz': center,
+        'IonMass': _number(get('IonMass')),
+        'Rows': table_rows(first, get),
     }
 
 
@@ -237,3 +341,41 @@ def read_stoichiometry(path):
     except (pd.errors.EmptyDataError, FileNotFoundError, ValueError):
         return pd.DataFrame(columns=RESULT_COLUMNS)
     return summarize(df)
+
+
+def ms1_peaks(mzml, limit=5000):
+    """The peaks ``[[m/z, intensity], ...]`` of the MS1 spectrum the
+    stoichiometry was tested on (the most intense one when the file holds
+    several), the ``limit`` most intense kept, in m/z order. The table draws
+    the charge states of each composition from them. A file without an MS1
+    spectrum (an averaged native scan can be written as MS2) gives its most
+    intense spectrum of any level."""
+    import pyopenms as oms
+    experiment = oms.MSExperiment()
+    oms.MzMLFile().load(str(mzml), experiment)
+    spectra = [s for s in experiment if s.getMSLevel() == 1] or list(experiment)
+    best, best_total = None, -1.0
+    for spectrum in spectra:
+        _, intensity = spectrum.get_peaks()
+        total = float(intensity.sum()) if len(intensity) else 0.0
+        if total > best_total:
+            best, best_total = spectrum, total
+    if best is None:
+        return []
+    mz, intensity = best.get_peaks()
+    order = intensity.argsort()[::-1][:limit]
+    return sorted([[round(float(mz[i]), 4), float(intensity[i])] for i in order])
+
+
+def write_peaks(peaks, path):
+    """Write peaks as a two-column TSV (``mz``, ``intensity``)."""
+    pd.DataFrame(peaks, columns=['mz', 'intensity']).to_csv(path, sep='\t', index=False)
+
+
+def read_peaks(path):
+    """Peaks written by :func:`write_peaks`; an absent file gives none."""
+    try:
+        df = pd.read_csv(path, sep='\t')
+    except (pd.errors.EmptyDataError, FileNotFoundError, ValueError):
+        return []
+    return df[['mz', 'intensity']].values.tolist()

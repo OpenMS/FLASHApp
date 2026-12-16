@@ -12,10 +12,12 @@ import inspect
 import json
 import shutil
 import threading
+import time
 from functools import lru_cache
 from pathlib import Path
 
 import polars as pl
+import requests
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
@@ -73,6 +75,9 @@ def _code_version():
         hierarchy_data.__file__, prsm_data.__file__, go_terms.__file__, mass_shifts.__file__,
         str(Path(__file__).with_name('quant_cells.py')),
         str(Path(__file__).with_name('stoichiometry_view.py')),
+        str(Path(__file__).with_name('adducts.py')),
+        str(Path(__file__).with_name('stoichiometry_table') / '__init__.py'),
+        str(Path(__file__).with_name('stoichiometry_table') / 'frontend' / 'index.html'),
         str(Path(__file__).parents[1] / 'parse' / 'stoichiometry.py'),
         # The library panels the cells are configured with
         *sorted(str(f) for f in Path(__file__).parents[1].joinpath('viz').rglob('*.py')),
@@ -1039,7 +1044,11 @@ def _structure(file_manager, dataset_id, protein_index):
     match = picked['accession']
     if len(match) == 0:
         return None
-    copies, names = _oligomer_of(file_manager, dataset_id, picked)
+    override = _stoichiometry_override(dataset_id)
+    if override and override.get('protein') == protein_index:
+        copies, names = override.get('copies'), override.get('names')
+    else:
+        copies, names = _oligomer_of(file_manager, dataset_id, picked)
     structure = get_structure(
         StructureStore(structure_dir(file_manager)), match.iloc[0],
         download=download_enabled(st.session_state.get('settings')),
@@ -1156,13 +1165,167 @@ def _render_mass_shifts(file_manager, dataset_id, state_manager, key):
                 height=mass_shift_table.height(groups.height, TABLE_HEIGHT))
 
 
+def _stoichiometry_override(dataset_id):
+    """The structure picked in the oligomer table of this dataset: {'scan',
+    'row', 'source', 'protein', 'copies', 'names'}, or None."""
+    return st.session_state.get(f'stoich_structure_{dataset_id}')
+
+
+def _structure_chips(file_manager, table_row, accessions):
+    """Structure chips of one row of the oligomer table: the PDB assemblies
+    holding exactly its complex, the PDB entries of a lone protein, else one
+    grey chip that opens the AlphaFold model."""
+    from src.render import stoichiometry_view
+    from src.render.structure import (
+        _known_complex_entries, _known_pdb_entries, _pdb_subtitle, complex_key, pdb_source,
+    )
+
+    copies = stoichiometry_view.row_copies(table_row, accessions)
+    if not copies:
+        return []
+    store = StructureStore(structure_dir(file_manager))
+    lookup = download_enabled(st.session_state.get('settings'))
+    now = time.time()
+    if sum(copies.values()) > 1:
+        entries = _known_complex_entries(store, complex_key(copies), copies, lookup, None, now)
+        chips = [{'id': f"complex:{e['pdb_id']}:{e['assembly']}", 'label': e['pdb_id'].upper(),
+                  'kind': 'complex', 'title': f"PDB {e['pdb_id'].upper()}, assembly {e['assembly']}: "
+                                              'holds exactly this complex'} for e in entries]
+        return chips or [{'id': 'alphafold', 'label': 'no complex structure', 'kind': 'none',
+                          'title': 'No PDB assembly holds exactly this complex. '
+                                   'Click to show the AlphaFold model of one copy.'}]
+    acc = next(iter(copies))
+    entries = _known_pdb_entries(store, structure_key(acc), lookup, None, now)
+    chips = [{'id': pdb_source(e), 'label': e['pdb_id'].upper(), 'kind': 'pdb',
+              'title': _pdb_subtitle(e) or f"PDB {e['pdb_id'].upper()}"} for e in entries]
+    return chips or [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold',
+                      'title': 'No PDB entry holds this protein: its AlphaFold model.'}]
+
+
+def _proteoform_for(file_manager, dataset_id, scan, copies):
+    """Index of the proteoform to show a structure of: one of this spectrum
+    whose protein is in ``copies``, else any proteoform of those proteins."""
+    from src.render.structure import uniprot_accession
+
+    if not file_manager.result_exists(dataset_id, 'protein_dfs'):
+        return None
+    proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+    if 'accession' not in proteins.columns:
+        return None
+    accs = proteins['accession'].map(uniprot_accession)
+    of_protein = proteins.loc[accs.isin(list(copies))]
+    if of_protein.empty:
+        return None
+    if 'Scan' in of_protein.columns:
+        same = of_protein.loc[of_protein['Scan'].astype(str) == str(scan)]
+        if not same.empty:
+            of_protein = same
+    # The first protein of the composition comes first
+    order = {acc: i for i, acc in enumerate(copies)}
+    of_protein = of_protein.assign(_o=accs.loc[of_protein.index].map(order)).sort_values('_o', kind='stable')
+    return int(of_protein['index'].iloc[0])
+
+
+def _ligands_for(file_manager, settings, accessions):
+    """Fetch the UniProt ligands of proteins not looked up yet (once per
+    session when it fails); the settings, saved when anything was added."""
+    from src.render import adducts
+
+    if not download_enabled(st.session_state.get('settings')):
+        return settings
+    failed = st.session_state.setdefault('stoich_ligand_failures', set())
+    missing = [a for a in adducts.missing_ligands(settings, accessions) if a not in failed]
+    if not missing:
+        return settings
+    with st.spinner('Looking up the ligands of ' + ', '.join(missing) + ' in UniProt…'):
+        for acc in missing:
+            try:
+                settings = adducts.store_ligands(settings, acc, adducts.fetch_ligands(acc))
+            except (requests.RequestException, ValueError):
+                failed.add(acc)
+    adducts.save_settings(file_manager.workflow_dir, settings)
+    return settings
+
+
+@st.dialog('Adducts', width='large')
+def _adducts_dialog(workflow_dir, accessions):
+    """The units the mass difference of a candidate is explained with."""
+    from src.render import adducts
+
+    settings = adducts.load_settings(workflow_dir)
+    st.caption('A candidate\'s mass difference is matched against every combination of the ticked '
+               'units. The chance of a candidate does not depend on them: pick the fit you believe.')
+    c1, c2 = st.columns(2)
+    tolerance = c1.number_input('Tolerance (Da)', 0.1, 50.0, float(settings['tolerance']), 0.5)
+    max_units = c2.slider('Most units in one fit', 1, adducts.MAX_UNITS, int(settings['max_units']))
+    rows = [{'source': 'Common', 'name': u['name'], 'mass': u['mass'], 'on': u['on']}
+            for u in settings['common']]
+    for acc in accessions:
+        rows += [{'source': f'UniProt {acc}', 'name': u['name'], 'mass': u['mass'], 'on': u['on']}
+                 for u in settings['ligands'].get(acc, [])]
+    st.markdown('**Common adducts and ligands from UniProt**')
+    known = st.data_editor(
+        rows, key='stoich_adducts_known', hide_index=True, use_container_width=True,
+        disabled=['source', 'name', 'mass'],
+        column_config={'source': st.column_config.TextColumn('Source'), 'name': st.column_config.TextColumn('Name'),
+                       'mass': st.column_config.NumberColumn('Mass (Da)', format='%.3f'),
+                       'on': st.column_config.CheckboxColumn('Use')},
+    )
+    st.markdown('**Your own**')
+    custom = st.data_editor(
+        [{'name': u['name'], 'mass': u['mass'], 'on': u['on']} for u in settings['custom']]
+        or [{'name': '', 'mass': None, 'on': True}],
+        key='stoich_adducts_custom', hide_index=True, use_container_width=True, num_rows='dynamic',
+        column_config={'name': st.column_config.TextColumn('Name'),
+                       'mass': st.column_config.NumberColumn('Mass (Da)', format='%.3f'),
+                       'on': st.column_config.CheckboxColumn('Use')},
+    )
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button('Apply', type='primary', use_container_width=True):
+        ticks = {(r['source'], r['name']): bool(r['on']) for r in known}
+        settings['tolerance'], settings['max_units'] = tolerance, max_units
+        settings['common'] = [{**u, 'on': ticks.get(('Common', u['name']), u['on'])} for u in settings['common']]
+        for acc in accessions:
+            settings['ligands'][acc] = [{**u, 'on': ticks.get((f'UniProt {acc}', u['name']), u['on'])}
+                                        for u in settings['ligands'].get(acc, [])]
+        settings['custom'] = [r for r in custom if r.get('name') and r.get('mass')]
+        adducts.save_settings(workflow_dir, settings)
+        st.rerun()
+    if b2.button('↻ Fetch again', use_container_width=True, help='Look up the ligands in UniProt again'):
+        for acc in accessions:
+            settings['ligands'].pop(acc, None)
+        st.session_state.get('stoich_ligand_failures', set()).difference_update(accessions)
+        adducts.save_settings(workflow_dir, settings)
+        st.rerun()
+    if b3.button('Reset', use_container_width=True, help='Back to the common adducts, ligands kept'):
+        fresh = adducts.default_settings()
+        fresh['ligands'] = {a: [{**u, 'on': True} for u in v] for a, v in settings['ligands'].items()}
+        fresh['picks'] = settings['picks']
+        adducts.save_settings(workflow_dir, fresh)
+        st.rerun()
+    b4.download_button('Export', json.dumps(settings, indent=1, ensure_ascii=False),
+                       file_name='adducts.json', mime='application/json', use_container_width=True)
+    upload = st.file_uploader('Import settings (JSON)', type=['json'], key='stoich_adducts_import')
+    if upload is not None and st.button('Use the imported settings'):
+        try:
+            imported = json.loads(upload.getvalue())
+        except ValueError:
+            st.error('This file is not JSON.')
+        else:
+            adducts.save_settings(workflow_dir, adducts.validate(imported if isinstance(imported, dict) else {}))
+            st.rerun()
+
+
 def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     """The oligomeric state FLASHAnnotator found for each spectrum of a
-    native run: a table of every spectrum (picking one picks it in the other
-    components) and, for the picked spectrum, its result and the isolation
-    window with a tick per candidate composition."""
-    from src.common.common import follow_app_theme
-    from src.render import stoichiometry_view
+    native run: for the picked spectrum, its result and the oligomer table
+    (every candidate of the isolated ion, then the larger complexes the MS1
+    spectrum holds, each with where it sits in the isolation window, its
+    charge states, its chance and its structures; a structure clicked there
+    is shown in the Structure View), then a table of every spectrum
+    (picking one picks it in the other components)."""
+    from src.render import adducts, stoichiometry_view
+    from src.render.stoichiometry_table import oligomer_table
 
     if not file_manager.result_exists(dataset_id, 'stoichiometry'):
         st.info('This run has no oligomeric state. Run a native sample with '
@@ -1178,27 +1341,73 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     by_index = {i: r for i, r in zip(frame['scan_idx'].to_list(), rows) if i is not None}
     picked = state_manager.get_selection('scan')
     row = by_index.get(picked, rows[0])
+    peaks = (file_manager.get_results(dataset_id, ['stoichiometry_ms1'])['stoichiometry_ms1']
+             if file_manager.result_exists(dataset_id, 'stoichiometry_ms1') else None) or []
 
     color = stoichiometry_view.RESULT_COLORS.get(row.get('BasedOn'), None)
-    st.markdown(
+    head, gear = st.columns([6, 1], vertical_alignment='center')
+    head.markdown(
         f"Scan {row['Scan']}: <span style='color:{color};font-weight:600;font-size:1.25rem'>"
         f"{stoichiometry_view.result_text(row)}</span>",
         unsafe_allow_html=True,
     )
+    accessions = [a for a in (row.get('Accessions') or {}).values() if a]
+    workflow_dir = file_manager.workflow_dir
+    if gear.button('⚙ Adducts', key=f'{key}_adducts', use_container_width=True,
+                   help='The adducts and ligands a mass difference is explained with'):
+        _adducts_dialog(workflow_dir, accessions)
     details = [f"based on {row['BasedOn']}"] if row.get('BasedOn') else []
     if row.get('Chance') is not None:
         details.insert(0, f"chance {row['Chance']:.2g}")
     caption = ' · '.join(details)
-    st.caption(caption[:1].upper() + caption[1:],
-               help='Chance: how likely a wrong composition fits this well. A high value means '
-                    'the result deserves a closer look, not that it is wrong.')
-    dark = getattr(getattr(st.context, 'theme', None), 'type', None) == 'dark'
-    st.plotly_chart(follow_app_theme(stoichiometry_view.figure(row, dark=dark)),
-                    use_container_width=True, key=f'{key}_window', config={'displaylogo': False})
-    st.caption('Shaded: the isolation window. Each tick is a composition that fits it, at the m/z '
-               'its complex would have, labelled with its charge and mass difference (Da). '
-               'Blue: the one candidate; orange: one of several; magenta: decided or confirmed by the MS1 '
-               'spectrum; grey: not chosen.')
+    if caption:
+        st.caption(caption[:1].upper() + caption[1:],
+                   help='Chance: how likely a wrong composition fits this well. A high value means '
+                        'the result deserves a closer look, not that it is wrong.')
+
+    settings = _ligands_for(file_manager, adducts.load_settings(workflow_dir), accessions)
+    names = row.get('Accessions') or {}
+    table_rows = row.get('Rows') or []
+
+    def fits_of(i, r):
+        if r.get('kind') != 'isolated':
+            return None, None
+        row_accs = [names.get(name) for name, _ in r.get('copies') or [] if names.get(name)]
+        fits = adducts.explain(r.get('delta'), adducts.units_for(settings, row_accs),
+                               settings['tolerance'], settings['max_units'])
+        return fits, adducts.picked(settings, dataset_id, row['Scan'], i, fits)
+
+    def chips_of(i, r):
+        return _structure_chips(file_manager, r, names)
+
+    override = _stoichiometry_override(dataset_id)
+    selected = None
+    if override and str(override.get('scan')) == str(row['Scan']) \
+            and override.get('protein') == state_manager.get_selection('protein'):
+        selected = (override['row'], override['source'])
+    payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected)
+    action = oligomer_table(payload, key=f'{key}_oligomers_{dataset_id}')
+    if action is not None and action['action'] == 'fit':
+        settings['picks'][adducts.pick_key(dataset_id, row['Scan'], action['row'])] = action['index']
+        adducts.save_settings(workflow_dir, settings)
+        st.rerun()
+    if action is not None and action['action'] == 'pdb':
+        r = table_rows[action['row']]
+        copies = stoichiometry_view.row_copies(r, names)
+        protein = _proteoform_for(file_manager, dataset_id, row['Scan'], copies or {})
+        if copies and protein is not None:
+            proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+            acc = proteins.loc[proteins['index'] == protein, 'accession'].iloc[0]
+            StructureStore(structure_dir(file_manager)).set_choice(structure_key(acc), action['source'])
+            st.session_state[f'stoich_structure_{dataset_id}'] = {
+                'scan': row['Scan'], 'row': action['row'], 'source': action['source'],
+                'protein': protein, 'copies': copies,
+                'names': {a: n for n, a in names.items() if a},
+            }
+            state_manager.set_selection('protein', protein)
+            st.rerun()
+        else:
+            st.toast('No identified proteoform of this protein to show a structure for.')
     if len(rows) > 1:
         table = _component(
             Table, 'stoichiometry_table', file_manager, dataset_id, ['stoichiometry', 'scan_table'],

@@ -640,7 +640,7 @@ def apply_structure_action(store: StructureStore, action) -> tuple[bool, str | N
     if action.get('op') == 'source':
         source = action.get('source')
         if not isinstance(source, str) or not re.fullmatch(
-                r'upload|alphafold|pdb:[0-9a-z]{4}:[A-Za-z0-9]{1,4}', source):
+                r'upload|alphafold|pdb:[0-9a-z]{4}:[A-Za-z0-9]{1,4}|complex:[0-9a-z]{4}:[A-Za-z0-9_-]{1,8}', source):
             return False, None
         if store.choice(key) == source:
             return False, None
