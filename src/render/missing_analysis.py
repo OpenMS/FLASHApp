@@ -76,6 +76,9 @@ EXAMPLE_INPUTS = {
     'example_label_free_01x_r1': 'Label-free_SpikeIn-0.1x_R1',
     'example_label_free_01x_r2': 'Label-free_SpikeIn-0.1x_R2',
     'example_isobaric': 'Isobaric_TMT6_Ecoli-Ratio',
+    'example_oligomer_grpe_dnak': 'Native-complex_GrpE-DnaK_HCD',
+    'example_oligomer_mdh': 'Native-complex_MDH-dimer_HCD',
+    'example_oligomer_aqpz': 'Native-complex_AqpZ-tetramer_EThcD',
 }
 
 _TIME_SUFFIX = re.compile(r'_\d{8}-\d{6}$')

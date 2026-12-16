@@ -49,6 +49,10 @@ EXAMPLE_FOLDERS = {
     'Label-free_SpikeIn-0.1x_R2.mzML': 'Label-free comparison',
     # iodoTMT sixplex of an E. coli ratio mix
     'Isobaric_TMT6_Ecoli-Ratio.mzML': 'TMT 6-plex',
+    # Native complexes, their oligomeric state reported with PDB structures
+    'Native-complex_GrpE-DnaK_HCD.mzML': 'Native complexes',
+    'Native-complex_MDH-dimer_HCD.mzML': 'Native complexes',
+    'Native-complex_AqpZ-tetramer_EThcD.mzML': 'Native complexes',
 }
 # Example file -> its folder, as upload_widget(fallback=...) takes it
 EXAMPLE_DATA = {f'{EXAMPLE_DIR}/{name}': folder for name, folder in EXAMPLE_FOLDERS.items()}

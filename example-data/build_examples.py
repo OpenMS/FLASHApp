@@ -44,6 +44,10 @@ DEMO = REPO / 'example-data' / 'workspaces' / 'default'
 PRESETS = json.loads((REPO / 'presets.json').read_text())['flashtnt']
 INPUTS = DEMO / 'flashtnt' / 'input-files'
 DATABASE = INPUTS / 'fasta-file' / 'example_database.fasta'
+# The native complexes: E. coli proteins and decoys, the AqpZ construct named
+# by its UniProt accession (P60844) so its structures can be found
+COMPLEX_DATABASE = INPUTS / 'fasta-file' / 'native-complexes.fasta'
+COMPLEX_MS1 = INPUTS / 'oligomer-ms1'
 
 MASSIVE = 'https://massive.ucsd.edu/ProteoSAFe/DownloadResultFile?forceDownload=true&file=f.MSV000091923/peak/'
 PRIDE = 'https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/05/PXD055510/'
@@ -77,6 +81,15 @@ def sample_preset(name):
     params = {key: dict(value) for key, value in preset.items() if not key.startswith('_')}
     params.update(preset.get('_general', {}))
     return params
+
+
+# The settings of the native complex examples: identification with the
+# oligomeric state, b and y ions (AqpZ adds c and z), internal fragments
+NATIVE_COMPLEX = {
+    'identify': True, 'quantification': 'none', 'oligomer': True, 'few_proteins': True,
+    'FLASHTnT': {'native': True, 'ion_type': 'b\ny'},
+    'FLASHAnnotator': {'algorithm:internal_ions': 'true'},
+}
 
 
 # Each example: the input files, its analysis parameters, and the dataset id
@@ -119,6 +132,27 @@ EXAMPLES = [
         # Every protein is mixed 8:4:1, so normalizing the channels to a
         # common median would remove the very difference the example shows
         'comparison_settings': {'postproc-normalization': 'None'},
+    },
+    # Native complexes: one isolated complex ion each, fragmented, its
+    # oligomeric state reported by FLASHAnnotator (with the survey MS1 scan of
+    # the same fraction where there is one), shown with matching PDB entries
+    {
+        'files': ['Native-complex_GrpE-DnaK_HCD.mzML'],
+        'database': COMPLEX_DATABASE,
+        'params': dict(NATIVE_COMPLEX, **{'oligomer-ms1': str(COMPLEX_MS1 / '062424 - Fraction 1 - MS1 - 2.mzML')}),
+        'runs': [('example_oligomer_grpe_dnak', 'Example: native complex, 2 GrpE + 1 DnaK (PDB 1DKG)')],
+    },
+    {
+        'files': ['Native-complex_MDH-dimer_HCD.mzML'],
+        'database': COMPLEX_DATABASE,
+        'params': dict(NATIVE_COMPLEX, **{'oligomer-ms1': str(COMPLEX_MS1 / '06142024 - Fraction 3 - MS1 - 1.mzML')}),
+        'runs': [('example_oligomer_mdh', 'Example: native complex, MDH dimer (PDB 3HHP)')],
+    },
+    {
+        'files': ['Native-complex_AqpZ-tetramer_EThcD.mzML'],
+        'database': COMPLEX_DATABASE,
+        'params': dict(NATIVE_COMPLEX, FLASHTnT={'native': True, 'ion_type': 'b\ny\nc\nz'}),
+        'runs': [('example_oligomer_aqpz', 'Example: native complex, AqpZ tetramer (PDB 2O9G)')],
     },
 ]
 
