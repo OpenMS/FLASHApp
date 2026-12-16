@@ -50,6 +50,7 @@ from src.render import proteoform_edits, teaching
 from src.render.sequence import getFragmentDataFromSeq
 from src.render.structure import (
     StructureStore, download_enabled, get_structure, structure_dir, structure_key,
+    uniprot_accession,
 )
 from src.render.structure_files import structure_action_handler, upload_errors
 from src.viz import columns as columns_lib, plumbing
@@ -1010,7 +1011,10 @@ def _build(comp_name, file_manager, dataset_id, tool, state_manager):
                 **structure_view.settings(fm.get_results(ds, ['settings'])['settings']),
             ),
         )
-        component.set_structure(_structure(fm, ds, state_manager.get_selection('protein')))
+        structure, partners = _structure(fm, ds, state_manager.get_selection('protein'))
+        component.set_structure(structure)
+        if hasattr(component, 'set_partners'):
+            component.set_partners(partners)
         component.on_structure_action(structure_action_handler(structure_dir(fm)))
         return component, {}
 
@@ -1032,16 +1036,41 @@ def _oligomer_of(file_manager, dataset_id, picked):
     return dict(row['Copies']), names
 
 
+def _partners(proteins, picked, copies, names):
+    """The other proteins of a heteromer, as Structure View partners: for
+    each accession of `copies` but the picked one, the best proteoform of
+    the same spectrum, so its chains show its own matched fragment ions."""
+    if not copies or 'Scan' not in proteins.columns:
+        return []
+    own = uniprot_accession(picked['accession'].iloc[0])
+    same_scan = proteins.loc[proteins['Scan'].astype(str) == str(picked['Scan'].iloc[0])]
+    partners = []
+    for accession in copies:
+        if accession == own:
+            continue
+        rows = same_scan.loc[same_scan['accession'].map(uniprot_accession) == accession]
+        if rows.empty:
+            continue
+        if 'Score' in rows.columns:
+            rows = rows.sort_values('Score', ascending=False)
+        partners.append({
+            'where': {'proteoform_index': int(rows['index'].iloc[0])},
+            'label': (names or {}).get(accession) or accession,
+        })
+    return partners
+
+
 def _structure(file_manager, dataset_id, protein_index):
-    """The selected proteoform's structure for the Structure View (see
-    src/render/structure.py), or None while no proteoform is selected."""
+    """(structure, partners) of the selected proteoform for the Structure
+    View (see src/render/structure.py and _partners); (None, []) while no
+    proteoform is selected."""
     if protein_index is None:
-        return None
+        return None, []
     proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
     picked = proteins.loc[proteins['index'] == protein_index]
     match = picked['accession']
     if len(match) == 0:
-        return None
+        return None, []
     override = _stoichiometry_override(dataset_id)
     if override and override.get('protein') == protein_index:
         copies, names = override.get('copies'), override.get('names')
@@ -1055,7 +1084,7 @@ def _structure(file_manager, dataset_id, protein_index):
     error = upload_errors().get(structure_key(match.iloc[0]))
     if error is not None:
         structure['upload_error'] = error
-    return structure
+    return structure, _partners(proteins, picked, copies, names)
 
 
 # (name, data, results it is built from); titles and axes are the library's

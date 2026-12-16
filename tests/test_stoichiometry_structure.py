@@ -118,3 +118,28 @@ def test_panel_table_and_figure():
     figure = stoichiometry_view.figure(ROW, dark=False)
     assert any('z21' in (a.text or '') for a in figure.layout.annotations)
     assert stoichiometry_view.result_text({**ROW, 'Status': 'undetermined'}) == 'undetermined'
+
+
+def test_heteromer_partners_are_the_other_proteins_of_the_spectrum():
+    """In a heteromer, the structure view colours each other protein's
+    chains by the fragment ions of its own PrSM in the same spectrum."""
+    import pandas as pd
+    from src.render.render import _partners
+
+    proteins = pd.DataFrame({
+        'index': [0, 1, 2, 3],
+        'accession': [f'sp|{GRPE}|GRPE_ECOLI', f'sp|{DNAK}|DNAK_ECOLI',
+                      f'sp|{DNAK}|DNAK_ECOLI', f'sp|{DNAK}|DNAK_ECOLI'],
+        'Scan': [1, 1, 1, 2],
+        'Score': [600.0, 100.0, 260.0, 900.0],
+    })
+    picked = proteins.iloc[[0]]
+    copies, names = {GRPE: 2, DNAK: 1}, {GRPE: 'GRPE_ECOLI', DNAK: 'DNAK_ECOLI'}
+    # The best DnaK PrSM of scan 1, not the better one of scan 2
+    assert _partners(proteins, picked, copies, names) == [
+        {'where': {'proteoform_index': 2}, 'label': 'DNAK_ECOLI'}]
+    # A homomer, or no oligomeric state, has no partners
+    assert _partners(proteins, picked, {GRPE: 2}, names) == []
+    assert _partners(proteins, picked, None, None) == []
+    # A partner without a PrSM in the spectrum is left out
+    assert _partners(proteins.iloc[[0, 3]], picked, copies, names) == []
