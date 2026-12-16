@@ -320,7 +320,7 @@ def table_payload(row, peaks, fits_of, chips_of, picked=None, selected=None,
 # What a peak group of the native MS1 spectrum is
 NATIVE_ISOLATED = 'Isolated ion'
 NATIVE_COMPLEX = 'Complex of identified proteins'
-NATIVE_WEAK = 'Mass fit only (could be chance)'
+NATIVE_WEAK = 'Complex by mass'
 NATIVE_ANNOTATED = MATCHED  # the peaks of every complex found
 NATIVE_SELECTED = PICKED  # the peaks of the complex picked (at first the isolated ion)
 CHANCE_CUTOFF = 0.05  # a complex whose charge states fit by chance more often is a mass fit only
