@@ -43,7 +43,11 @@ def routes():
         # 4ani holds both, but with two DnaK
         mapping('4ani', **{GRPE: [(1, 'A'), (1, 'B')], DNAK: [(2, 'C'), (2, 'D')]}),
         assemblies('4ani', [(1, 'polypeptide(L)', 2), (2, 'polypeptide(L)', 2)]),
+        # 2kho: one DnaK, with a sugar chain and ligands
+        mapping('2kho', **{DNAK: [(1, 'A')]}),
+        assemblies('2kho', [(1, 'polypeptide(L)', 1), (2, 'carbohydrate polymer', 1), (3, 'bound', 2)]),
         (PDBE_ASSEMBLY_N.format(pdb='1dkg', assembly='1'), (200, cif_of('A', 'B', 'D'))),
+        (PDBE_ASSEMBLY_N.format(pdb='2kho', assembly='1'), (200, cif_of('A'))),
     ])
 
 
@@ -83,9 +87,19 @@ def test_complex_is_offered_first_and_shown_with_chain_colors(tmp_path):
     assert again['source_id'] == 'complex:1dkg:1'
 
 
-def test_one_copy_or_no_complex_keeps_the_usual_structures(tmp_path):
+def test_one_copy_is_only_an_assembly_holding_the_protein_alone(tmp_path):
+    # 1dkg holds GrpE too and 4ani two DnaK: neither is one copy of DnaK
+    assert fetch_complex_entries({DNAK: 1}, FakeSession(routes())) == [
+        {'pdb_id': '2kho', 'assembly': '1', 'chains': {DNAK: ['A']}}]
+    result = get_structure(StructureStore(tmp_path), f'sp|{DNAK}|DNAK_ECOLI',
+                           session=FakeSession(routes()), complex_copies={DNAK: 1})
+    assert result['source_id'] == 'complex:2kho:1'
+    assert result['sources'][0]['label'] == 'PDB 2KHO one copy'
+
+
+def test_no_complex_keeps_the_usual_structures(tmp_path):
     store = StructureStore(tmp_path)
-    result = get_structure(store, f'sp|{GRPE}|GRPE_ECOLI', download=False, complex_copies={GRPE: 1})
+    result = get_structure(store, f'sp|{GRPE}|GRPE_ECOLI', download=False, complex_copies=None)
     assert not any(s['id'].startswith('complex:') for s in result.get('sources', []))
 
 

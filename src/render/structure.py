@@ -43,8 +43,10 @@ PDBE_ASSEMBLY_N = ('https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/assembly'
                    '?name={assembly}&model_nums=1&encoding=cif')
 # At most this many entries holding every protein of a complex are looked into
 MAX_COMPLEX_ENTRIES = 12
-# Entities that are not part of the complex's composition
-_NOT_POLYMER = {'water', 'bound', 'non-polymer', 'branched'}
+# Entities that count in a complex's composition: chains of amino acids
+# (water, ligands, sugars and nucleic acids do not)
+def _is_protein(entity):
+    return 'polypeptide' in str(entity.get('molecule_type') or '').lower()
 # One colour per protein of a complex, in the order of its composition
 CHAIN_COLORS = ('#3157e9', '#ff7501', '#2a9d8f', '#c2188b', '#8e6c00', '#6a4c93')
 PDBE_HOST = 'www.ebi.ac.uk'
@@ -286,7 +288,7 @@ def _matching_assembly(pdb_id, copies, session):
     for assembly in _json(session, PDBE_ASSEMBLIES.format(pdb=pdb_id)).get(pdb_id) or []:
         found = {}
         for entity in assembly.get('entities') or []:
-            if str(entity.get('molecule_type') or '').lower() in _NOT_POLYMER:
+            if not _is_protein(entity):
                 continue
             accession = entity_of.get(entity.get('entity_id'))
             found[accession] = found.get(accession, 0) + int(entity.get('number_of_copies') or 0)
@@ -521,7 +523,7 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
     if alphafold is not None or online:
         sources.append({'id': 'alphafold', 'label': 'AlphaFold DB model', 'subtitle': 'Predicted structure'})
     complexes = {}
-    if uniprot and complex_copies and sum(complex_copies.values()) > 1 \
+    if uniprot and complex_copies and sum(complex_copies.values()) >= 1 \
             and uniprot_accession(accession) in complex_copies:
         ckey = complex_key(complex_copies)
         known = _known_complex_entries(store, ckey, complex_copies, online, session, now)
@@ -530,7 +532,8 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
         for source, entry in complexes.items():
             if online or store.find(f"{ckey}.{entry['pdb_id']}-{entry['assembly']}") is not None:
                 shown.append({
-                    'id': source, 'label': f"PDB {entry['pdb_id'].upper()} complex",
+                    'id': source, 'label': f"PDB {entry['pdb_id'].upper()} "
+                                           + ('complex' if sum(complex_copies.values()) > 1 else 'one copy'),
                     'subtitle': f"Assembly {entry['assembly']}: "
                                 f"{_composition_text(complex_copies, names or {})}",
                 })

@@ -1171,33 +1171,32 @@ def _stoichiometry_override(dataset_id):
 
 def _structure_chips(file_manager, table_row, accessions):
     """Structure chips of one row of the oligomer table: the PDB assemblies
-    holding exactly its complex, the PDB entries of a lone protein, else one
-    grey chip that opens the AlphaFold model."""
+    holding exactly its copies (one copy of a lone protein, or the whole
+    complex) and no other protein, else one grey chip that opens the
+    AlphaFold model. An entry whose assemblies hold the protein in another
+    number of copies is no chip of the row."""
     from src.render import stoichiometry_view
-    from src.render.structure import (
-        _known_complex_entries, _known_pdb_entries, _pdb_subtitle, complex_key, pdb_source,
-    )
+    from src.render.structure import _known_complex_entries, complex_key
 
     copies = stoichiometry_view.row_copies(table_row, accessions)
     if not copies:
         return []
     store = StructureStore(structure_dir(file_manager))
     lookup = download_enabled(st.session_state.get('settings'))
-    now = time.time()
-    if sum(copies.values()) > 1:
-        entries = _known_complex_entries(store, complex_key(copies), copies, lookup, None, now)
-        chips = [{'id': f"complex:{e['pdb_id']}:{e['assembly']}", 'label': e['pdb_id'].upper(),
-                  'kind': 'complex', 'title': f"PDB {e['pdb_id'].upper()}, assembly {e['assembly']}: "
-                                              'holds exactly this complex'} for e in entries]
-        return chips or [{'id': 'alphafold', 'label': 'no complex structure', 'kind': 'none',
-                          'title': 'No PDB assembly holds exactly this complex. '
-                                   'Click to show the AlphaFold model of one copy.'}]
-    acc = next(iter(copies))
-    entries = _known_pdb_entries(store, structure_key(acc), lookup, None, now)
-    chips = [{'id': pdb_source(e), 'label': e['pdb_id'].upper(), 'kind': 'pdb',
-              'title': _pdb_subtitle(e) or f"PDB {e['pdb_id'].upper()}"} for e in entries]
-    return chips or [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold',
-                      'title': 'No PDB entry holds this protein: its AlphaFold model.'}]
+    entries = _known_complex_entries(store, complex_key(copies), copies, lookup, None, time.time())
+    single = sum(copies.values()) == 1
+    what = 'one copy of this protein' if single else 'exactly this complex'
+    chips = [{'id': f"complex:{e['pdb_id']}:{e['assembly']}", 'label': e['pdb_id'].upper(),
+              'kind': 'complex', 'title': f"PDB {e['pdb_id'].upper()}, assembly {e['assembly']}: "
+                                          f'holds {what} and no other protein'} for e in entries]
+    if chips:
+        return chips
+    if single:
+        return [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold',
+                 'title': 'No PDB assembly holds one copy of this protein alone: its AlphaFold model.'}]
+    return [{'id': 'alphafold', 'label': 'no complex structure', 'kind': 'none',
+             'title': 'No PDB assembly holds exactly this complex. '
+                      'Click to show the AlphaFold model of one copy.'}]
 
 
 def _proteoform_for(file_manager, dataset_id, scan, copies):
@@ -1253,9 +1252,14 @@ def _adducts_dialog(workflow_dir, accessions):
     settings = adducts.load_settings(workflow_dir)
     st.caption('A candidate\'s mass difference is matched against every combination of the ticked '
                'units. The chance of a candidate does not depend on them: pick the fit you believe.')
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns(3)
     tolerance = c1.number_input('Tolerance (Da)', 0.1, 50.0, float(settings['tolerance']), 0.5)
     max_units = c2.slider('Most units in one fit', 1, adducts.MAX_UNITS, int(settings['max_units']))
+    calibration = c3.number_input(
+        'm/z calibration (ppm)', -100.0, 100.0, float(settings.get('calibration_ppm', 0.0)), 1.0,
+        help='Corrects the measured m/z of the isolation window by this many ppm. Every '
+             'composition and charge is placed on the same corrected scale, and the mass '
+             'offsets follow.')
     rows = [{'source': 'Common', 'name': u['name'], 'mass': u['mass'], 'on': u['on']}
             for u in settings['common']]
     for acc in accessions:
@@ -1282,6 +1286,7 @@ def _adducts_dialog(workflow_dir, accessions):
     if b1.button('Apply', type='primary', use_container_width=True):
         ticks = {(r['source'], r['name']): bool(r['on']) for r in known}
         settings['tolerance'], settings['max_units'] = tolerance, max_units
+        settings['calibration_ppm'] = calibration
         settings['common'] = [{**u, 'on': ticks.get(('Common', u['name']), u['on'])} for u in settings['common']]
         for acc in accessions:
             settings['ligands'][acc] = [{**u, 'on': ticks.get((f'UniProt {acc}', u['name']), u['on'])}
@@ -1351,11 +1356,10 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     names = row.get('Accessions') or {}
     table_rows = row.get('Rows') or []
 
-    def fits_of(i, r):
-        if r.get('kind') != 'isolated':
-            return None, None
+    def fits_of(i, delta):
+        r = table_rows[i]
         row_accs = [names.get(name) for name, _ in r.get('copies') or [] if names.get(name)]
-        fits = adducts.explain(r.get('delta'), adducts.units_for(settings, row_accs),
+        fits = adducts.explain(delta, adducts.units_for(settings, row_accs),
                                settings['tolerance'], settings['max_units'])
         return fits, adducts.picked(settings, dataset_id, row['Scan'], i, fits)
 
@@ -1367,7 +1371,8 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     if override and str(override.get('scan')) == str(row['Scan']) \
             and override.get('protein') == state_manager.get_selection('protein'):
         selected = (override['row'], override['source'])
-    payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected)
+    payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected,
+                                                 calibration_ppm=settings.get('calibration_ppm', 0.0))
 
     def on_action(action):
         if action['op'] == 'settings':

@@ -101,6 +101,8 @@ def test_validate_clamps_and_drops_bad_values():
     assert s['custom'] == [{'name': 'Mg', 'mass': 22.0, 'on': True}]
     assert s['picks'] == {'a|1|0': 2}
     assert adducts.validate({'tolerance': 'x'})['tolerance'] == adducts.DEFAULTS['tolerance']
+    assert adducts.validate({'calibration_ppm': 500})['calibration_ppm'] == 100.0
+    assert adducts.validate({'calibration_ppm': 'x'})['calibration_ppm'] == 0.0
 
 
 def test_settings_round_trip(tmp_path):
@@ -191,19 +193,53 @@ def test_table_payload():
     peaks = _peaks(MASS, [7, 8, 9]) + [[4041.0, 3000.0]]
     fits = [{'label': 'Na⁺', 'n': 1, 'mass': 21.982, 'error': 0.02}]
     payload = stoichiometry_view.table_payload(
-        row, sorted(peaks), lambda i, r: (fits, 0) if i == 0 else (None, None),
+        row, sorted(peaks), lambda i, delta: (fits, 0) if i == 0 else (None, None),
         lambda i, r: [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold'}], selected=(1, 'alphafold'))
     first, second = payload['rows']
     assert payload['window'] == {'low': 4040.0, 'high': 4045.0, 'peak': 4041.0} and payload['has_ms1']
     assert payload['caption'] == 'Scan 1 · chance 0.005'
     assert [r['group'] for r in payload['rows']] == ['Isolated ion', 'Larger complexes in MS1']
-    assert first['in_window'] and not second['in_window']
+    assert first['in_window'] and second['in_window']
     assert payload['selected'] == [1, 'alphafold']
     assert first['copies'] == [['MDH', 1, stoichiometry_view.PROTEIN_COLORS[0]]]
     assert first['mz'] == pytest.approx((MASS + 22.0 + 8 * stoichiometry_view.PROTON) / 8, abs=0.001)
     assert first['shifted'] == pytest.approx(first['mz'] + 21.982 / 8, abs=0.001)
-    assert second['mz'] is None and second['shifted'] is None and second['inside'] is False
+    # 2 MDH at 16+ lands where 1 MDH at 8+ does, with twice the offset
+    assert second['window_charge'] == 16 and second['charge'] == 16
+    assert second['mz'] == pytest.approx(first['mz'], abs=0.001)
+    assert second['delta'] == pytest.approx(2 * first['delta'])
+    assert second['shifted'] is None and second['inside'] is False
     assert second['spectrum']['states'][3]['role'] == 'own'
+
+
+def test_window_placement_on_one_scale():
+    row = _spectrum_row()
+    row['Rows'][1]['charge'] = 15  # the charge MS1 saw it at does not move it in the window
+    seen = {}
+
+    def fits_of(i, delta):
+        seen[i] = delta
+        return None, None
+
+    payload = stoichiometry_view.table_payload(row, [], fits_of, lambda i, r: [], calibration_ppm=10.0)
+    first, second = payload['rows']
+    assert second['window_charge'] == 16 and second['charge'] == 15
+    assert second['mz'] == pytest.approx(first['mz'], abs=0.001)
+    # a calibration moves the window and changes every offset in step
+    assert payload['window']['low'] == pytest.approx(4040.0 * (1 - 1e-5))
+    assert first['delta'] == pytest.approx(22.0 - 4042.5 * 1e-5 * 8, abs=0.01)
+    assert second['delta'] == pytest.approx(2 * first['delta'], abs=0.01)
+    assert seen == {0: first['delta'], 1: second['delta']}
+
+
+def test_a_row_outside_the_window_is_placed_too():
+    row = _spectrum_row()
+    row['Rows'][0]['delta'] = 200.0
+    row['Rows'][0]['mass'] = MASS - 156.0
+    payload = stoichiometry_view.table_payload(row, [], lambda i, d: (None, None), lambda i, r: [])
+    first, second = payload['rows']
+    assert first['mz'] is not None and first['in_window'] is False
+    assert second['in_window'] is False
 
 
 def test_row_copies_and_colors():
@@ -229,7 +265,7 @@ def test_caption_and_headline():
     row = {'Scan': 7, 'Chance': 0.0123, 'BasedOn': 'MS1', 'Status': 'undetermined'}
     assert stoichiometry_view.caption_text(row) == 'Scan 7 · chance 0.012 · based on MS1'
     assert stoichiometry_view.caption_text({}) == ''
-    payload = stoichiometry_view.table_payload(row, [], lambda i, r: (None, None), lambda i, r: [])
+    payload = stoichiometry_view.table_payload(row, [], lambda i, d: (None, None), lambda i, r: [])
     assert payload['headline'] == 'undetermined' and payload['rows'] == []
 
 

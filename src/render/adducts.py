@@ -46,7 +46,7 @@ COMMON = [
 # ChEBI ids of the neutral nucleotides a protein with keyword ATP-binding may hold
 ATP_BINDING = {'ATP': '15422', 'ADP': '16761'}
 
-DEFAULTS = {'tolerance': 3.0, 'max_units': 4}
+DEFAULTS = {'tolerance': 3.0, 'max_units': 4, 'calibration_ppm': 0.0}
 MAX_UNITS = 6  # combinations grow fast; the panel offers 1 to this many
 
 
@@ -219,6 +219,10 @@ def validate(settings: dict) -> dict:
         pass
     try:
         out['max_units'] = min(MAX_UNITS, max(1, int(settings.get('max_units', DEFAULTS['max_units']))))
+    except (TypeError, ValueError):
+        pass
+    try:
+        out['calibration_ppm'] = min(100.0, max(-100.0, float(settings.get('calibration_ppm', 0.0))))
     except (TypeError, ValueError):
         pass
     if 'common' in settings:
