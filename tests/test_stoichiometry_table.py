@@ -332,7 +332,7 @@ def test_native_peak_groups_label_measured_masses():
         {'kind': 'ms1', 'copies': [['P61889|MDH_ECOLI', 3]], 'charge': 24, 'mass': 3 * monomer,
          'chance': 1.0, 'k': 3},
     ]}
-    groups, legend = stoichiometry_view.native_peak_groups(row, peaks)
+    groups = stoichiometry_view.native_peak_groups(row, peaks)
     assert [g['label'] for g in groups] == ['64.7 kDa', '129.3 kDa', '97.0 kDa']
     # every complex keeps its peaks, also those it shares with another
     assert set(groups[2]['mzs']) <= set(groups[0]['mzs'])
@@ -344,10 +344,13 @@ def test_native_peak_groups_label_measured_masses():
     assert stoichiometry_view.native_group_row('8:2', 7) is None
     assert stoichiometry_view.native_group_row(None, 7) is None
     assert 16 in groups[0]['charges'] and len(groups[0]['mzs']) == len(groups[0]['charges'])
-    assert groups[0]['color'] == stoichiometry_view.NATIVE_COLORS[stoichiometry_view.NATIVE_ISOLATED]
+    # every complex found has the annotated colour; the spectrum colours the selected one
+    assert {g['color'] for g in groups} == {stoichiometry_view.NATIVE_ANNOTATED}
+    # the isolated ion is picked first
+    assert stoichiometry_view.default_native_group(row) == '7:0'
+    assert stoichiometry_view.default_native_group({'Scan': 7, 'Rows': []}) is None
     assert groups[0]['hover'].startswith('Isolated ion: 2×')
     assert groups[0]['image'].startswith('data:image/svg+xml;base64,')
-    assert [k for k, _ in legend] == [stoichiometry_view.NATIVE_ISOLATED, stoichiometry_view.NATIVE_WEAK]
 
 
 def test_complex_icon_and_native_frame():

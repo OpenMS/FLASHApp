@@ -63,7 +63,7 @@ TNT_COMPONENTS = [
     {'name': 'proteoform_heatmap', 'label': 'Proteoform heatmap (PrSMs by RT and mass)', 'group': 'Heatmaps'},
     {'name': 'mass_shifts', 'label': 'Mass shifts (modifications of the proteoforms)', 'group': 'Spectra & plots'},
     {'name': 'stoichiometry', 'label': 'Oligomeric state (copies of each protein in the native ion)', 'group': 'Spectra & plots'},
-    {'name': 'native_ms1', 'label': 'MS1 spectrum of the native ions (complexes and their masses)', 'group': 'Spectra & plots'},
+    {'name': 'native_ms1', 'label': 'MS1 spectrum (complexes and their masses)', 'group': 'Spectra & plots'},
     {'name': 'go_enrichment', 'label': 'GO enrichment of the selected proteins', 'group': 'Functional analysis',
      'requires': ['protein_table', 'protein_group_table', 'proteoform_table', 'proteoform_prsm_table', 'proteoform_heatmap'],
      'requires_label': 'a protein, proteoform or PrSM table, or the proteoform heatmap'},

@@ -1420,7 +1420,7 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     # A complex clicked on the native MS1 spectrum opens its row here and its
     # structure (the first one the row offers) in the Structure View
     seen_key = f'stoich_native_seen_{dataset_id}'
-    clicked = state_manager.get_selection(group_key)
+    clicked = _native_group_selection(state_manager, dataset_id, row)
     picked_row = stoichiometry_view.native_group_row(clicked, row['Scan'])
     if picked_row is not None and picked_row < len(table_rows) and st.session_state.get(seen_key) != clicked:
         st.session_state[seen_key] = clicked
@@ -1439,6 +1439,9 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     if override and str(override.get('scan')) == str(row['Scan']) \
             and override.get('protein') in (None, state_manager.get_selection('protein')):
         selected = (override['row'], override['source'])
+    elif picked_row is not None and picked_row < len(table_rows):
+        # before any pick, the complex the spectrum shows picked (the isolated ion)
+        selected = (picked_row, '')
     payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected,
                                                  calibration_ppm=settings.get('calibration_ppm', 0.0))
 
@@ -1474,12 +1477,30 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
 NATIVE_MS1_HEIGHT = 420
 
 
+def _native_group_selection(state_manager, dataset_id, row):
+    """The complex picked on the native MS1 spectrum of ``row``'s spectrum.
+    Until one of its complexes is picked, the isolated ion is (as seen, so the
+    oligomer table does not take it for a click)."""
+    from src.render import stoichiometry_view
+
+    key = stoichiometry_view.NATIVE_GROUP_IDENTIFIER
+    current = state_manager.get_selection(key)
+    if stoichiometry_view.native_group_row(current, row.get('Scan')) is not None:
+        return current
+    default = stoichiometry_view.default_native_group(row)
+    if default is not None:
+        state_manager.set_selection(key, default)
+        st.session_state[f'stoich_native_seen_{dataset_id}'] = default
+    return default
+
+
 def _render_native_ms1(file_manager, dataset_id, state_manager, key):
     """The MS1 spectrum of a native run: the isolation window of the picked
     spectrum, and each complex FLASHAnnotator found (the isolated ion and the
     larger complexes) as a group of its charge-state peaks, labelled with its
-    mass, coloured by whether it is the isolated ion, a complex of identified
-    proteins or a mass fit only, with a picture of the complex above it."""
+    mass, with a picture of the complex above it. Every complex found is
+    highlighted; the picked one (at first the isolated ion) in the selected
+    colour."""
     from src.render import stoichiometry_view
 
     if not file_manager.result_exists(dataset_id, 'stoichiometry_ms1'):
@@ -1504,16 +1525,19 @@ def _render_native_ms1(file_manager, dataset_id, state_manager, key):
         DeconvolvedSpectrum, 'native_ms1', file_manager, dataset_id, ['stoichiometry_ms1'],
         lambda: dict(
             data=stoichiometry_view.native_frame(peaks).lazy(), view='annotated',
-            signal_column=None, title='MS1 spectrum of the native ions',
+            signal_column=None, title='MS1 spectrum',
             styling=spectrum_styling(), **_svg('native-ms1-spectrum'),
         ),
     )
     if row is not None and hasattr(component, 'set_isolation_window'):
         component.set_isolation_window(row.get('IsolationLow'), row.get('IsolationHigh'), row.get('IonMz'))
     if row is not None and hasattr(component, 'set_peak_groups'):
-        groups, legend = stoichiometry_view.native_peak_groups(row, peaks)
-        component.set_peak_groups(groups, legend=legend,
-                                  identifier=stoichiometry_view.NATIVE_GROUP_IDENTIFIER)
+        _native_group_selection(state_manager, dataset_id, row)
+        groups = stoichiometry_view.native_peak_groups(row, peaks)
+        kwargs = dict(identifier=stoichiometry_view.NATIVE_GROUP_IDENTIFIER)
+        if 'selected_color' in inspect.signature(component.set_peak_groups).parameters:
+            kwargs['selected_color'] = stoichiometry_view.NATIVE_SELECTED
+        component.set_peak_groups(groups, **kwargs)
     component(key=f'{key}_native_ms1_{dataset_id}', state_manager=state_manager, height=NATIVE_MS1_HEIGHT)
 
 

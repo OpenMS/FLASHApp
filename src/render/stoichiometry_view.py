@@ -321,7 +321,8 @@ def table_payload(row, peaks, fits_of, chips_of, picked=None, selected=None,
 NATIVE_ISOLATED = 'Isolated ion'
 NATIVE_COMPLEX = 'Complex of identified proteins'
 NATIVE_WEAK = 'Mass fit only (could be chance)'
-NATIVE_COLORS = {NATIVE_ISOLATED: PICKED, NATIVE_COMPLEX: MATCHED, NATIVE_WEAK: '#9a6fb0'}
+NATIVE_ANNOTATED = MATCHED  # the peaks of every complex found
+NATIVE_SELECTED = PICKED  # the peaks of the complex picked (at first the isolated ion)
 CHANCE_CUTOFF = 0.05  # a complex whose charge states fit by chance more often is a mass fit only
 ICON_SIZE = 46  # px of the complex icon drawn above a peak group
 
@@ -412,8 +413,8 @@ def native_group_row(value, scan) -> int | None:
         return None
 
 
-def native_peak_groups(row: dict, peaks) -> tuple[list[dict], list[tuple[str, str]]]:
-    """The peak groups and legend of the native MS1 spectrum of one spectrum.
+def native_peak_groups(row: dict, peaks) -> list[dict]:
+    """The peak groups of the native MS1 spectrum of one spectrum.
 
     Each group is a complex: the MS1 peaks at its charge states (found as in
     the oligomer table, :func:`charge_states`), labelled with its mass in kDa,
@@ -422,10 +423,12 @@ def native_peak_groups(row: dict, peaks) -> tuple[list[dict], list[tuple[str, st
     at k times the charge land where the unit does); openms-insight stacks
     their labels. The picture stands above the isolated charge state of the
     isolated ion (it has the MS2 spectrum), else above the most intense peak
-    of the group. Each group's id names its row (:func:`native_group_id`)."""
+    of the group. Each group's id names its row (:func:`native_group_id`).
+    Every group has the annotated colour; the spectrum draws the selected one
+    in :data:`NATIVE_SELECTED`."""
     colors = protein_colors(row)
     all_rows = row.get('Rows') or []
-    groups, kinds = [], []
+    groups = []
     for r in native_rows(row):
         index = next(i for i, t in enumerate(all_rows) if t is r)
         # The isolated ion is drawn where it was measured (its composition's
@@ -449,16 +452,23 @@ def native_peak_groups(row: dict, peaks) -> tuple[list[dict], list[tuple[str, st
             'mzs': [s['peak'] for s in found],  # the peaks themselves, as openms-insight matches them
             'charges': [s['z'] for s in found],
             'label': f'{mass / 1000:.1f} kDa',
-            'color': NATIVE_COLORS[kind],
+            'color': NATIVE_ANNOTATED,
             'hover': f'{kind}: {hover}',
             'image': complex_icon(r.get('copies'), colors),
         }
         if isolated and row.get('IonMz'):
             group['anchor_mz'] = float(row['IonMz'])
         groups.append(group)
-        kinds.append(kind)
-    legend = [(k, NATIVE_COLORS[k]) for k in NATIVE_COLORS if k in kinds]
-    return groups, legend
+    return groups
+
+
+def default_native_group(row: dict) -> str | None:
+    """The peak group picked before the user picks one: the isolated ion's
+    (the oligomeric state the headline names), else the first complex."""
+    all_rows = row.get('Rows') or []
+    for r in native_rows(row):
+        return native_group_id(row.get('Scan'), next(i for i, t in enumerate(all_rows) if t is r))
+    return None
 
 
 def native_frame(peaks) -> pl.DataFrame:
