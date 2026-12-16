@@ -1,8 +1,7 @@
 """The oligomer table: adduct fits and their settings (src/render/adducts.py),
-its data (src/render/stoichiometry_view.py), the actions it sends back
-(src/render/stoichiometry_table) and the structure it picks."""
+its data (src/render/stoichiometry_view.py, drawn by openms-insight's
+OligomerTable) and the structure it picks."""
 import json
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -195,7 +194,10 @@ def test_table_payload():
         row, sorted(peaks), lambda i, r: (fits, 0) if i == 0 else (None, None),
         lambda i, r: [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold'}], selected=(1, 'alphafold'))
     first, second = payload['rows']
-    assert payload['peak'] == 4041.0 and payload['has_ms1']
+    assert payload['window'] == {'low': 4040.0, 'high': 4045.0, 'peak': 4041.0} and payload['has_ms1']
+    assert payload['caption'] == 'Scan 1 · chance 0.005'
+    assert [r['group'] for r in payload['rows']] == ['Isolated ion', 'Larger complexes in MS1']
+    assert first['in_window'] and not second['in_window']
     assert payload['selected'] == [1, 'alphafold']
     assert first['copies'] == [['MDH', 1, stoichiometry_view.PROTEIN_COLORS[0]]]
     assert first['mz'] == pytest.approx((MASS + 22.0 + 8 * stoichiometry_view.PROTON) / 8, abs=0.001)
@@ -214,29 +216,21 @@ def test_row_copies_and_colors():
     assert stoichiometry_view.row_copies({'copies': [['X', 1]]}, {'MDH': 'P61889'}) is None
 
 
-# ---- actions from the table ------------------------------------------------
+# ---- names and caption -----------------------------------------------------
 
-@pytest.fixture
-def table_module(monkeypatch):
-    import src.render.stoichiometry_table as module
-    fake = MagicMock()
-    fake.session_state = {}
-    monkeypatch.setattr(module, 'st', fake)
-    return module, fake
+@pytest.mark.parametrize('name, short', [
+    ('sp|P60844|AQPZ_ECOLI', 'AQPZ'), ('MDH', 'MDH'), ('sp|Q1|', ''), ('GrpE_ECOLI', 'GrpE'),
+])
+def test_short_name(name, short):
+    assert stoichiometry_view.short_name(name) == short
 
 
-def test_new_action(table_module):
-    module, _ = table_module
-    new = module.new_action
-    assert new({'nonce': 1, 'action': 'pdb', 'row': 0, 'source': 'alphafold'}, 'k', 2) == \
-        {'action': 'pdb', 'row': 0, 'source': 'alphafold'}
-    # the same nonce again is not a new click
-    assert new({'nonce': 1, 'action': 'pdb', 'row': 0, 'source': 'alphafold'}, 'k', 2) is None
-    assert new({'nonce': 2, 'action': 'fit', 'row': 1, 'index': -1}, 'k', 2) == {'action': 'fit', 'row': 1, 'index': -1}
-    assert new({'nonce': 3, 'action': 'fit', 'row': 1, 'index': -2}, 'k', 2) is None
-    assert new({'nonce': 4, 'action': 'pdb', 'row': 2, 'source': 'alphafold'}, 'k', 2) is None
-    assert new({'nonce': 5, 'action': 'delete', 'row': 0}, 'k', 2) is None
-    assert new(None, 'k', 2) is None
+def test_caption_and_headline():
+    row = {'Scan': 7, 'Chance': 0.0123, 'BasedOn': 'MS1', 'Status': 'undetermined'}
+    assert stoichiometry_view.caption_text(row) == 'Scan 7 · chance 0.012 · based on MS1'
+    assert stoichiometry_view.caption_text({}) == ''
+    payload = stoichiometry_view.table_payload(row, [], lambda i, r: (None, None), lambda i, r: [])
+    assert payload['headline'] == 'undetermined' and payload['rows'] == []
 
 
 # ---- structure the chips pick ----------------------------------------------

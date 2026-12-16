@@ -76,8 +76,6 @@ def _code_version():
         str(Path(__file__).with_name('quant_cells.py')),
         str(Path(__file__).with_name('stoichiometry_view.py')),
         str(Path(__file__).with_name('adducts.py')),
-        str(Path(__file__).with_name('stoichiometry_table') / '__init__.py'),
-        str(Path(__file__).with_name('stoichiometry_table') / 'frontend' / 'index.html'),
         str(Path(__file__).parents[1] / 'parse' / 'stoichiometry.py'),
         # The library panels the cells are configured with
         *sorted(str(f) for f in Path(__file__).parents[1].joinpath('viz').rglob('*.py')),
@@ -1325,8 +1323,11 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     is shown in the Structure View), then a table of every spectrum
     (picking one picks it in the other components)."""
     from src.render import adducts, stoichiometry_view
-    from src.render.stoichiometry_table import oligomer_table
 
+    oligomer_table = getattr(openms_insight, 'OligomerTable', None)
+    if oligomer_table is None:
+        st.info('The oligomer table needs a newer openms-insight.')
+        return
     if not file_manager.result_exists(dataset_id, 'stoichiometry'):
         st.info('This run has no oligomeric state. Run a native sample with '
                 '**Stoichiometry of the isolated ion** on to fill this view.')
@@ -1344,27 +1345,8 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     peaks = (file_manager.get_results(dataset_id, ['stoichiometry_ms1'])['stoichiometry_ms1']
              if file_manager.result_exists(dataset_id, 'stoichiometry_ms1') else None) or []
 
-    color = stoichiometry_view.RESULT_COLORS.get(row.get('BasedOn'), None)
-    head, gear = st.columns([6, 1], vertical_alignment='center')
-    head.markdown(
-        f"Scan {row['Scan']}: <span style='color:{color};font-weight:600;font-size:1.25rem'>"
-        f"{stoichiometry_view.result_text(row)}</span>",
-        unsafe_allow_html=True,
-    )
     accessions = [a for a in (row.get('Accessions') or {}).values() if a]
     workflow_dir = file_manager.workflow_dir
-    if gear.button('⚙ Adducts', key=f'{key}_adducts', use_container_width=True,
-                   help='The adducts and ligands a mass difference is explained with'):
-        _adducts_dialog(workflow_dir, accessions)
-    details = [f"based on {row['BasedOn']}"] if row.get('BasedOn') else []
-    if row.get('Chance') is not None:
-        details.insert(0, f"chance {row['Chance']:.2g}")
-    caption = ' · '.join(details)
-    if caption:
-        st.caption(caption[:1].upper() + caption[1:],
-                   help='Chance: how likely a wrong composition fits this well. A high value means '
-                        'the result deserves a closer look, not that it is wrong.')
-
     settings = _ligands_for(file_manager, adducts.load_settings(workflow_dir), accessions)
     names = row.get('Accessions') or {}
     table_rows = row.get('Rows') or []
@@ -1386,28 +1368,35 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
             and override.get('protein') == state_manager.get_selection('protein'):
         selected = (override['row'], override['source'])
     payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected)
-    action = oligomer_table(payload, key=f'{key}_oligomers_{dataset_id}')
-    if action is not None and action['action'] == 'fit':
-        settings['picks'][adducts.pick_key(dataset_id, row['Scan'], action['row'])] = action['index']
-        adducts.save_settings(workflow_dir, settings)
-        st.rerun()
-    if action is not None and action['action'] == 'pdb':
+
+    def on_action(action):
+        if action['op'] == 'settings':
+            _adducts_dialog(workflow_dir, accessions)
+            return False
+        if action['op'] == 'fit':
+            settings['picks'][adducts.pick_key(dataset_id, row['Scan'], action['row'])] = action['index']
+            adducts.save_settings(workflow_dir, settings)
+            return True
         r = table_rows[action['row']]
         copies = stoichiometry_view.row_copies(r, names)
         protein = _proteoform_for(file_manager, dataset_id, row['Scan'], copies or {})
-        if copies and protein is not None:
-            proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
-            acc = proteins.loc[proteins['index'] == protein, 'accession'].iloc[0]
-            StructureStore(structure_dir(file_manager)).set_choice(structure_key(acc), action['source'])
-            st.session_state[f'stoich_structure_{dataset_id}'] = {
-                'scan': row['Scan'], 'row': action['row'], 'source': action['source'],
-                'protein': protein, 'copies': copies,
-                'names': {a: n for n, a in names.items() if a},
-            }
-            state_manager.set_selection('protein', protein)
-            st.rerun()
-        else:
+        if not copies or protein is None:
             st.toast('No identified proteoform of this protein to show a structure for.')
+            return False
+        proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+        acc = proteins.loc[proteins['index'] == protein, 'accession'].iloc[0]
+        StructureStore(structure_dir(file_manager)).set_choice(structure_key(acc), action['id'])
+        st.session_state[f'stoich_structure_{dataset_id}'] = {
+            'scan': row['Scan'], 'row': action['row'], 'source': action['id'],
+            'protein': protein, 'copies': copies,
+            'names': {a: n for n, a in names.items() if a},
+        }
+        state_manager.set_selection('protein', protein)
+        return True
+
+    oligomers = oligomer_table(cache_id=f'stoichiometry_{dataset_id}', settings_label='Adducts')
+    oligomers.set_oligomers(payload).on_action(on_action)
+    oligomers(key=f'{key}_oligomers_{dataset_id}', state_manager=state_manager)
     if len(rows) > 1:
         table = _component(
             Table, 'stoichiometry_table', file_manager, dataset_id, ['stoichiometry', 'scan_table'],

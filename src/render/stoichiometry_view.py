@@ -216,8 +216,30 @@ def row_copies(table_row, accessions) -> dict | None:
     return copies or None
 
 
+def short_name(name) -> str:
+    """A protein's name in the table: the entry name of a UniProt header
+    (sp|P60844|AQPZ_ECOLI reads AQPZ), without its species."""
+    parts = str(name).split('|')
+    entry = parts[2] if len(parts) >= 3 and parts[2] else parts[-1]
+    return re.sub(r'_[A-Z0-9]+$', '', entry)
+
+
+GROUPS = {'isolated': 'Isolated ion', 'ms1': 'Larger complexes in MS1'}
+
+
+def caption_text(row: dict) -> str:
+    """The line below the result: scan, chance and what decided it."""
+    details = [f"Scan {row['Scan']}"] if row.get('Scan') is not None else []
+    if row.get('Chance') is not None:
+        details.append(f"chance {row['Chance']:.2g}")
+    if row.get('BasedOn'):
+        details.append(f"based on {row['BasedOn']}")
+    return ' · '.join(details)
+
+
 def table_payload(row, peaks, fits_of, chips_of, picked=None, selected=None) -> dict:
-    """What the oligomer table draws for one spectrum.
+    """What the oligomer table (openms-insight ``OligomerTable``) draws for
+    one spectrum.
 
     ``fits_of(i, table_row)`` returns (fits, picked index) of a row (see
     ``adducts.explain``), ``chips_of(i, table_row)`` its structure chips
@@ -229,25 +251,29 @@ def table_payload(row, peaks, fits_of, chips_of, picked=None, selected=None) -> 
     for i, r in enumerate(row.get('Rows') or []):
         z = r.get('charge')
         mass = r.get('mass')
+        isolated = r.get('kind') == 'isolated'
         mz = (mass + z * PROTON) / z if mass is not None and z else None
         fits, pick = fits_of(i, r)
         shown = fits[pick] if fits and pick is not None and pick >= 0 else None
         rows.append({
-            'kind': r.get('kind'), 'k': r.get('k') or 1,
-            'copies': [[name, n, colors.get(name, PROTEIN_COLORS[0])] for name, n in r.get('copies') or []],
-            'composition': r.get('composition'), 'charge': z, 'mass': mass, 'delta': r.get('delta'),
-            'chance': r.get('chance'), 'best': bool(r.get('best')), 'inside': r.get('inside', True),
+            'group': GROUPS.get(r.get('kind'), r.get('kind')),
+            'copies': [[short_name(name), n, colors.get(name, PROTEIN_COLORS[0])]
+                       for name, n in r.get('copies') or []],
+            'charge': z, 'delta': r.get('delta'),
+            'chance': r.get('chance'), 'inside': r.get('inside', True), 'in_window': isolated,
             # where the bare complex sits in the window, and with the picked adducts
-            'mz': None if mz is None or r.get('kind') != 'isolated' else round(mz, 3),
-            'shifted': None if shown is None or mz is None or not z or r.get('kind') != 'isolated'
+            'mz': None if mz is None or not isolated else round(mz, 3),
+            'shifted': None if shown is None or mz is None or not z or not isolated
             else round(mz + shown['mass'] / z, 3),
             'fits': fits, 'pick': pick,
             'spectrum': charge_states(peaks, mass, z, r.get('k') or 1),
             'chips': chips_of(i, r),
         })
     return {
-        'scan': row.get('Scan'), 'low': low, 'high': high,
-        'peak': window_peak(peaks, low, high), 'has_ms1': bool(peaks),
-        'headline': result_text(row), 'chance': row.get('Chance'),
+        'headline': result_text(row),
+        'headline_color': RESULT_COLORS.get(row.get('BasedOn')),
+        'caption': caption_text(row),
+        'window': {'low': low, 'high': high, 'peak': window_peak(peaks, low, high)},
+        'has_ms1': bool(peaks),
         'rows': rows, 'selected': list(selected) if selected else None,
     }
