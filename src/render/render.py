@@ -18,7 +18,6 @@ from importlib import import_module
 from pathlib import Path
 
 import polars as pl
-import requests
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
@@ -1054,7 +1053,7 @@ def _render_structure_view(file_manager, dataset_id, tool, state_manager, key):
             shown = _fetch_structure(request)
             if not _is_loading(shown):
                 # Drawn with the whole page, so it links with the other views
-                st.rerun()
+                _rerun_app_from_poll()
             component.set_structure(_shown_structure(shown))
         first[0] = False
         with teaching.drawing('structure_view'):
@@ -1326,24 +1325,72 @@ def _proteoform_for(file_manager, dataset_id, scan, copies):
 
 
 def _ligands_for(file_manager, settings, accessions):
-    """Fetch the UniProt ligands of proteins not looked up yet (once per
-    session when it fails); the settings, saved when anything was added."""
+    """Look up the UniProt ligands of proteins not looked up yet, in the
+    background (once per session when it fails). Returns the settings, saved
+    when anything was added, and the accessions still being looked up."""
     from src.render import adducts
 
     if not download_enabled(st.session_state.get('settings')):
-        return settings
+        return settings, []
     failed = st.session_state.setdefault('stoich_ligand_failures', set())
     missing = [a for a in adducts.missing_ligands(settings, accessions) if a not in failed]
-    if not missing:
-        return settings
-    with st.spinner('Looking up the ligands of ' + ', '.join(missing) + ' in UniProt…'):
-        for acc in missing:
-            try:
-                settings = adducts.store_ligands(settings, acc, adducts.fetch_ligands(acc))
-            except (requests.RequestException, ValueError):
-                failed.add(acc)
-    adducts.save_settings(file_manager.workflow_dir, settings)
-    return settings
+    loading, added = [], False
+    for acc in missing:
+        lookup = adducts.fetch_ligands_async(acc)
+        if lookup['status'] == 'done':
+            settings = adducts.store_ligands(settings, acc, lookup['ligands'])
+            added = True
+        elif lookup['status'] == 'failed':
+            failed.add(acc)
+        else:
+            loading.append(acc)
+    if added:
+        adducts.save_settings(file_manager.workflow_dir, settings)
+    return settings, loading
+
+
+
+def _rerun_app_from_poll():
+    """Rerun the whole page from a fragment that polls with ``run_every``.
+
+    ``st.rerun()`` sends the page again with the list of large elements the
+    browser held when the poll began. The browser forgets an element that no
+    run has drawn for two runs, and the polls count as runs, so by the time
+    the page arrives it may no longer hold an element the server only names
+    by its hash ("Cached ForwardMsg MISS", a connection error). Leaving that
+    list empty makes the server send every element in full this once."""
+    ctx = get_script_run_ctx()
+    if ctx is not None:
+        ctx.cached_message_hashes = set()
+    st.rerun()
+
+
+LIGAND_POLL_SECONDS = 0.5
+
+
+def _ligand_loading(accessions):
+    """In place of the oligomer table while the ligands of ``accessions`` are
+    looked up: what is looked up with a progress bar; the page is drawn again
+    once all lookups have finished."""
+    from src.render import adducts
+
+    def poll():
+        running = adducts.lookups_running(accessions)
+        if not running:
+            _rerun_app_from_poll()
+        share = adducts.lookup_share(running)
+        names = ', '.join(running)
+        done = sum(p.get('done') or 0 for p in running.values())
+        total = sum(p.get('total') or 0 for p in running.values())
+        detail = (f'Fetching the masses of {done} of {total} ligands' if share is not None
+                  else 'Asking UniProt which ligands bind')
+        with st.container(border=True):
+            st.markdown(f'**Oligomeric state** · Looking up the ligands of {names} in UniProt…')
+            st.progress(share if share is not None else 0.0, text=detail)
+            st.caption('The candidates are listed with their adducts once the ligands are known. '
+                       'The other views can be used meanwhile.')
+
+    st.fragment(poll, run_every=LIGAND_POLL_SECONDS)()
 
 
 @st.dialog('Adducts', width='large')
@@ -1454,7 +1501,7 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
 
     accessions = [a for a in (row.get('Accessions') or {}).values() if a]
     workflow_dir = file_manager.workflow_dir
-    settings = _ligands_for(file_manager, adducts.load_settings(workflow_dir), accessions)
+    settings, loading = _ligands_for(file_manager, adducts.load_settings(workflow_dir), accessions)
     names = row.get('Accessions') or {}
     table_rows = row.get('Rows') or []
 
@@ -1515,8 +1562,6 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
     elif picked_row is not None and picked_row < len(table_rows):
         # before any pick, the complex the spectrum shows picked (the isolated ion)
         selected = (picked_row, '')
-    payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected,
-                                                 calibration_ppm=settings.get('calibration_ppm', 0.0))
 
     def on_action(action):
         if action['op'] == 'settings':
@@ -1534,9 +1579,15 @@ def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
         state_manager.set_selection(group_key, group)
         return True
 
-    oligomers = oligomer_table(cache_id=f'stoichiometry_{dataset_id}', settings_label='Adducts')
-    oligomers.set_oligomers(payload).on_action(on_action)
-    oligomers(key=f'{key}_oligomers_{dataset_id}', state_manager=state_manager)
+    if loading:
+        # The candidates' fits need the ligands: the rest of the page is drawn meanwhile
+        _ligand_loading(loading)
+    else:
+        payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected,
+                                                     calibration_ppm=settings.get('calibration_ppm', 0.0))
+        oligomers = oligomer_table(cache_id=f'stoichiometry_{dataset_id}', settings_label='Adducts')
+        oligomers.set_oligomers(payload).on_action(on_action)
+        oligomers(key=f'{key}_oligomers_{dataset_id}', state_manager=state_manager)
     if len(rows) > 1:
         table = _component(
             Table, 'stoichiometry_table', file_manager, dataset_id, ['stoichiometry', 'scan_table'],

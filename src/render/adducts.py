@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -98,22 +99,95 @@ def _ligand_names(entry: dict) -> dict:
     return found
 
 
-def fetch_ligands(accession: str, session=requests) -> list[dict]:
+def fetch_ligands(accession: str, session=requests, progress=None) -> list[dict]:
     """The ligands UniProt names for a protein, ``[{'name', 'mass', 'chebi'}]``.
 
     Raises ``requests.RequestException`` when UniProt cannot be reached, so the
     panel can say so; a ligand whose mass ChEBI does not give is left out.
+    ``progress``, a dict, is kept up to date with ``done`` and ``total``, the
+    ligands whose mass has been looked up and all of them (None until UniProt
+    has named them).
     """
     acc = _accession(accession)
     r = session.get(PROTEINS_API.format(accession=acc), timeout=TIMEOUT,
                     headers={'Accept': 'application/json'})
     r.raise_for_status()
+    names = _ligand_names(r.json())
+    if progress is not None:
+        progress.update(done=0, total=len(names))
     ligands = []
-    for name, chebi in _ligand_names(r.json()).items():
+    for name, chebi in names.items():
         mass = chebi_mass(chebi, session=session)
+        if progress is not None:
+            progress['done'] = progress.get('done', 0) + 1
         if mass is not None and mass > 0:
             ligands.append({'name': name, 'mass': mass, 'chebi': str(chebi).upper().removeprefix('CHEBI:')})
     return ligands
+
+
+# Ligand lookups running in the background, by accession: see fetch_ligands_async
+_jobs: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+def _run_job(job, accession):
+    try:
+        job['ligands'] = fetch_ligands(accession, progress=job['progress'])
+    except (requests.RequestException, ValueError) as error:
+        job['error'] = str(error) or type(error).__name__
+    except Exception as error:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        # Reported to the panel, never left to stop the thread silently
+        job['error'] = str(error) or type(error).__name__
+
+
+def fetch_ligands_async(accession: str, wait: float = 0.0) -> dict:
+    """fetch_ligands without holding up the page: the lookup runs in a
+    background thread. Returns ``{'status': 'done', 'ligands'}``,
+    ``{'status': 'failed', 'error'}`` or, while it runs, ``{'status':
+    'loading', 'done', 'total'}`` (``total`` None until UniProt has answered);
+    calling again for the same accession follows the same lookup, and a
+    finished one is handed out once."""
+    acc = _accession(accession)
+    with _jobs_lock:
+        job = _jobs.get(acc)
+        if job is None:
+            job = {'progress': {'done': 0, 'total': None}, 'ligands': None, 'error': None}
+            job['thread'] = threading.Thread(target=_run_job, args=(job, acc),
+                                             name=f'ligands-{acc}', daemon=True)
+            _jobs[acc] = job
+            job['thread'].start()
+    job['thread'].join(wait)
+    if job['thread'].is_alive():
+        progress = dict(job['progress'])
+        return {'status': 'loading', 'done': progress.get('done') or 0, 'total': progress.get('total')}
+    with _jobs_lock:
+        if _jobs.get(acc) is job:
+            del _jobs[acc]
+    if job['error'] is not None:
+        return {'status': 'failed', 'error': job['error']}
+    return {'status': 'done', 'ligands': job['ligands'] or []}
+
+
+def lookups_running(accessions) -> dict:
+    """Progress of the ligand lookups still running for ``accessions``:
+    ``{accession: {'done', 'total'}}``, empty when all have finished."""
+    running = {}
+    with _jobs_lock:
+        for acc in dict.fromkeys(_accession(a) for a in accessions if a):
+            job = _jobs.get(acc)
+            if job is not None and job['thread'].is_alive():
+                running[acc] = dict(job['progress'])
+    return running
+
+
+def lookup_share(running: dict) -> float | None:
+    """Share (0 to 1) of the ligand masses looked up in ``running``, None
+    while UniProt has not named the ligands of every protein yet."""
+    totals = [p.get('total') for p in running.values()]
+    if not totals or any(t is None for t in totals):
+        return None
+    total = sum(totals)
+    return 1.0 if total == 0 else min(sum(p.get('done') or 0 for p in running.values()) / total, 0.99)
 
 
 def explain(delta, units: list[dict], tolerance: float = 3.0, max_units: int = 4) -> list[dict] | None:
