@@ -90,6 +90,59 @@ def test_fetch_ligands_with_chebi_masses():
     assert ligands == [{'name': 'NAD(+)', 'mass': pytest.approx(663.109, abs=0.001), 'chebi': '57540'}]
 
 
+def test_fetch_ligands_reports_progress():
+    protein = {'keywords': [{'value': 'ATP-binding'}]}
+    session = _Session({
+        adducts.PROTEINS_API.format(accession='P00001'): protein,
+        adducts.CHEBI_API.format(id='15422'): {'chemical_data': {'monoisotopic_mass': '507.0', 'charge': 0}},
+        adducts.CHEBI_API.format(id='16761'): {'chemical_data': {'monoisotopic_mass': '427.0', 'charge': 0}},
+    })
+    progress = {}
+    assert len(adducts.fetch_ligands('P00001', session=session, progress=progress)) == 2
+    assert progress == {'done': 2, 'total': 2}
+
+
+def test_fetch_ligands_async_runs_in_the_background(monkeypatch):
+    import threading
+
+    release = threading.Event()
+
+    def slow(accession, session=None, progress=None):
+        progress.update(done=0, total=2)
+        release.wait(5)
+        progress['done'] = 2
+        return [{'name': 'ATP', 'mass': 507.0, 'chebi': '15422'}]
+
+    monkeypatch.setattr(adducts, 'fetch_ligands', slow)
+    first = adducts.fetch_ligands_async('sp|Q00001|X_HUMAN')
+    assert first['status'] == 'loading'
+    running = adducts.lookups_running(['Q00001', 'P99999'])
+    assert list(running) == ['Q00001']
+    assert adducts.lookup_share(running) == 0.0
+    release.set()
+    done = adducts.fetch_ligands_async('Q00001', wait=5)
+    assert done == {'status': 'done', 'ligands': [{'name': 'ATP', 'mass': 507.0, 'chebi': '15422'}]}
+    assert adducts.lookups_running(['Q00001']) == {}
+
+
+def test_fetch_ligands_async_reports_a_failure(monkeypatch):
+    import requests
+
+    def offline(accession, session=None, progress=None):
+        raise requests.ConnectionError('no route to host')
+
+    monkeypatch.setattr(adducts, 'fetch_ligands', offline)
+    result = adducts.fetch_ligands_async('Q00002', wait=5)
+    assert result['status'] == 'failed'
+    assert 'no route' in result['error']
+
+
+def test_lookup_share_unknown_until_every_protein_answered():
+    assert adducts.lookup_share({'A': {'done': 0, 'total': None}, 'B': {'done': 1, 'total': 2}}) is None
+    assert adducts.lookup_share({'A': {'done': 1, 'total': 4}}) == 0.25
+    assert adducts.lookup_share({'A': {'done': 0, 'total': 0}}) == 1.0
+
+
 # ---- settings --------------------------------------------------------------
 
 def test_validate_clamps_and_drops_bad_values():
