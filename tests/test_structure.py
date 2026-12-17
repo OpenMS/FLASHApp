@@ -318,3 +318,73 @@ def test_source_picks_are_checked(tmp_path):
 def test_name_stored_with_a_chain_is_shown_without_it():
     assert structure._shown_name('PDB 5ZA0, chain A, in its biological assembly') == 'PDB 5ZA0, biological assembly'
     assert structure._shown_name('PDB 5ZA0, chain A alone') == 'PDB 5ZA0, chain A alone'
+
+
+class SlowResponse(FakeResponse):
+    """A download in chunks that waits for ``gate`` after the first one."""
+
+    def __init__(self, body, gate, reached):
+        super().__init__(200, body)
+        self.headers = {'Content-Length': str(len(body))}
+        self.gate, self.reached = gate, reached
+
+    def iter_content(self, size):
+        half = len(self.body) // 2
+        yield self.body[:half]
+        self.reached.set()
+        assert self.gate.wait(10)
+        yield self.body[half:]
+
+
+def test_download_runs_in_the_background_and_reports_its_progress(tmp_path):
+    import threading
+    gate, reached = threading.Event(), threading.Event()
+    session = FakeSession({
+        API: (200, json.dumps([{'entryId': 'AF-P60844-F1', 'pdbUrl': FILE}]).encode()),
+        PDB_LIST: NO_PDB,
+    })
+    get = session.get
+    session.get = lambda url, **kw: SlowResponse(PDB, gate, reached) if url == FILE else get(url, **kw)
+    store = StructureStore(tmp_path)
+
+    first = structure.get_structure_async(store, 'P60844', session=session, wait=0.01)
+    assert first['status'] == 'loading'
+    assert reached.wait(10)
+    loading = structure.get_structure_async(store, 'P60844', session=session, wait=0.01)
+    assert loading['status'] == 'loading'
+    assert loading['message'] == 'Downloading the AlphaFold DB model of P60844'
+    assert loading['progress'] == pytest.approx((len(PDB) // 2) / len(PDB))
+    # One download, however often the page asks
+    assert session.calls.count(API) == 1
+
+    gate.set()
+    done = structure.get_structure_async(store, 'P60844', session=session, wait=10)
+    assert done['status'] == 'ok'
+    assert done['data'] == PDB.decode()
+    assert structure._jobs == {}
+    # Stored now: answered at once
+    assert structure.get_structure_async(store, 'P60844', session=session, wait=10)['status'] == 'ok'
+
+
+def test_failed_background_download_is_shown_as_unavailable(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError('boom')
+    monkeypatch.setattr(structure, 'get_structure', broken)
+    result = structure.get_structure_async(StructureStore(tmp_path), 'P60844', wait=10)
+    assert result['status'] == 'unavailable'
+    assert 'boom' in result['message']
+
+
+def test_nothing_to_download_is_answered_directly(tmp_path):
+    session = FakeSession({})
+    result = structure.get_structure_async(StructureStore(tmp_path), 'P60844', download=False,
+                                           session=session)
+    assert result['status'] == 'missing'
+    assert session.calls == []
+
+
+def test_loading_progress():
+    assert structure.loading_progress({'done': 5, 'total': 10}) == 0.5
+    assert structure.loading_progress({'done': 5, 'total': None}) is None
+    # More than announced (a compressed transfer): never shown as done
+    assert structure.loading_progress({'done': 20, 'total': 10}) == 0.99
