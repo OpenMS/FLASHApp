@@ -35,6 +35,20 @@ PDBE_FULL = 'https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/full?model_nums=1&
 PDBE_CHAIN = ('https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/atoms'
               '?auth_asym_id={chain}&model_nums=1&encoding=cif')
 PDBE_ENTRY = 'https://www.ebi.ac.uk/pdbe/entry/pdb/{pdb}'
+# The assemblies of an entry with their entities and copies, and which UniProt
+# accession each entity is (for the complex an oligomeric state names)
+PDBE_ASSEMBLIES = 'https://www.ebi.ac.uk/pdbe/api/pdb/entry/assembly/{pdb}'
+PDBE_UNIPROT = 'https://www.ebi.ac.uk/pdbe/api/mappings/uniprot/{pdb}'
+PDBE_ASSEMBLY_N = ('https://www.ebi.ac.uk/pdbe/model-server/v1/{pdb}/assembly'
+                   '?name={assembly}&model_nums=1&encoding=cif')
+# At most this many entries holding every protein of a complex are looked into
+MAX_COMPLEX_ENTRIES = 12
+# Entities that count in a complex's composition: chains of amino acids
+# (water, ligands, sugars and nucleic acids do not)
+def _is_protein(entity):
+    return 'polypeptide' in str(entity.get('molecule_type') or '').lower()
+# One colour per protein of a complex, in the order of its composition
+CHAIN_COLORS = ('#3157e9', '#ff7501', '#2a9d8f', '#c2188b', '#8e6c00', '#6a4c93')
 PDBE_HOST = 'www.ebi.ac.uk'
 HOSTS = {ALPHAFOLD_HOST, PDBE_HOST}
 # At most this many PDB entries are offered for one protein
@@ -245,6 +259,90 @@ def fetch_pdb_entries(accession: str, session=None):
     return entries
 
 
+def complex_key(copies) -> str:
+    """Store key of the complex with ``copies`` ({accession: copies})."""
+    return 'complex-' + '_'.join(f'{acc}x{n}' for acc, n in sorted(copies.items()))
+
+
+def _json(session, url):
+    try:
+        return json.loads(_get(session, url, 4 * 1024 * 1024))
+    except requests.HTTPError as error:
+        if error.response is not None and error.response.status_code == 404:
+            return {}
+        raise
+
+
+def _matching_assembly(pdb_id, copies, session):
+    """(assembly id, {accession: [chains]}) of the first assembly of the entry
+    holding exactly ``copies`` of each protein and no other protein, or None."""
+    mapping = (_json(session, PDBE_UNIPROT.format(pdb=pdb_id)).get(pdb_id) or {}).get('UniProt') or {}
+    entity_of, chains = {}, {}
+    for accession, hit in mapping.items():
+        for segment in hit.get('mappings') or []:
+            entity_of[segment.get('entity_id')] = accession
+            if accession in copies and segment.get('chain_id'):
+                chains.setdefault(accession, [])
+                if segment['chain_id'] not in chains[accession]:
+                    chains[accession].append(segment['chain_id'])
+    for assembly in _json(session, PDBE_ASSEMBLIES.format(pdb=pdb_id)).get(pdb_id) or []:
+        found = {}
+        for entity in assembly.get('entities') or []:
+            if not _is_protein(entity):
+                continue
+            accession = entity_of.get(entity.get('entity_id'))
+            found[accession] = found.get(accession, 0) + int(entity.get('number_of_copies') or 0)
+        if found == copies:
+            return str(assembly.get('assembly_id')), chains
+    return None
+
+
+def fetch_complex_entries(copies, session=None):
+    """PDB assemblies holding exactly ``copies`` ({UniProt accession: copies})
+    and no other protein, best entry first, as ``{pdb_id, assembly, chains}``
+    (``chains``: {accession: its chains in the entry}). Looked up in PDBe:
+    the entries every protein is in, then their assemblies."""
+    session = session or requests.Session()
+    order, common = None, None
+    for accession in copies:
+        ids = [entry['pdb_id'] for entry in fetch_pdb_entries(accession, session)]
+        order = ids if order is None else order
+        common = set(ids) if common is None else common & set(ids)
+    found = []
+    for pdb_id in [p for p in order or [] if p in (common or set())][:MAX_COMPLEX_ENTRIES]:
+        match = _matching_assembly(pdb_id, copies, session)
+        if match is not None:
+            found.append({'pdb_id': pdb_id, 'assembly': match[0], 'chains': match[1]})
+    return found
+
+
+def fetch_complex_structure(entry, session=None):
+    """mmCIF bytes of a complex's assembly (its first model)."""
+    session = session or requests.Session()
+    data = _get(session, PDBE_ASSEMBLY_N.format(pdb=entry['pdb_id'], assembly=entry['assembly']))
+    if structure_format('entry.cif', data) != 'cif' or b'ATOM' not in data:
+        raise LookupError('no atoms in this assembly')
+    return data
+
+
+def _composition_text(copies, names):
+    return ', '.join(f'{n} × {names.get(acc, acc)}' for acc, n in copies.items())
+
+
+def chain_colors(copies, entry):
+    """{chain: colour} of a complex: one colour per protein, or, for copies of
+    one protein, one colour per chain."""
+    chains = entry.get('chains') or {}
+    if len(copies) == 1:
+        own = chains.get(next(iter(copies)), [])
+        return {chain: CHAIN_COLORS[i % len(CHAIN_COLORS)] for i, chain in enumerate(own)}
+    colors = {}
+    for i, accession in enumerate(copies):
+        for chain in chains.get(accession, []):
+            colors[chain] = CHAIN_COLORS[i % len(CHAIN_COLORS)]
+    return colors
+
+
 def _cif_chains(data):
     """auth_asym_id of the ATOM records of an mmCIF file (a set, empty if unreadable)."""
     columns, chains = [], set()
@@ -358,6 +456,25 @@ def _known_pdb_entries(store, key, lookup, session, now):
     return entries
 
 
+def _known_complex_entries(store, ckey, copies, lookup, session, now):
+    """PDB assemblies holding the complex ``copies``: stored, or looked up
+    when allowed and the stored list is old (as ``_known_pdb_entries``)."""
+    stored = store.pdb_entries(ckey)
+    if not lookup or (stored is not None and now - stored[0] < PDB_LIST_MAX_AGE):
+        return stored[1] if stored is not None else []
+    failed = _failures.get(f'pdb-list:{ckey}')
+    if failed is not None and now - failed[0] <= RETRY_AFTER:
+        return stored[1] if stored is not None else []
+    try:
+        entries = fetch_complex_entries(copies, session)
+    except (requests.RequestException, LookupError, ValueError, OSError) as error:
+        _failures[f'pdb-list:{ckey}'] = (now, _describe(error))
+        return stored[1] if stored is not None else []
+    _failures.pop(f'pdb-list:{ckey}', None)
+    store.save_pdb_entries(ckey, entries, now)
+    return entries
+
+
 def _download(key, now, fetch):
     """Run ``fetch`` unless it failed less than RETRY_AFTER ago; the error, or None."""
     failed = _failures.get(key)
@@ -372,14 +489,20 @@ def _download(key, now, fetch):
     return None
 
 
-def get_structure(store: StructureStore, accession, download=True, session=None, now=None):
+def get_structure(store: StructureStore, accession, download=True, session=None, now=None,
+                  complex_copies=None, names=None):
     """Structure for the Structure View, as sent to the frontend.
 
     ``status`` is 'ok' (with ``format``, ``data``, ``source``, ``name``,
     ``label``, ``url``), 'missing' (nothing stored and nothing to download) or
     'unavailable' (the download failed; ``message`` says why). ``sources``
     lists the structures the user can switch between (``{id, label,
-    subtitle}``) and ``source_id`` the one shown."""
+    subtitle}``) and ``source_id`` the one shown.
+
+    ``complex_copies`` ({UniProt accession: copies}, the oligomeric state of
+    the spectrum shown) adds the PDB assemblies holding exactly that complex,
+    first, with ``chain_colors`` ({chain: colour}, one colour per protein).
+    ``names`` gives the proteins' names for their labels."""
     key = structure_key(accession)
     result = {'accession': str(accession)}
     if key is None:
@@ -399,6 +522,23 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
                         'subtitle': 'Your file'})
     if alphafold is not None or online:
         sources.append({'id': 'alphafold', 'label': 'AlphaFold DB model', 'subtitle': 'Predicted structure'})
+    complexes = {}
+    if uniprot and complex_copies and sum(complex_copies.values()) >= 1 \
+            and uniprot_accession(accession) in complex_copies:
+        ckey = complex_key(complex_copies)
+        known = _known_complex_entries(store, ckey, complex_copies, online, session, now)
+        complexes = {f"complex:{e['pdb_id']}:{e['assembly']}": e for e in known}
+        shown = []
+        for source, entry in complexes.items():
+            if online or store.find(f"{ckey}.{entry['pdb_id']}-{entry['assembly']}") is not None:
+                shown.append({
+                    'id': source, 'label': f"PDB {entry['pdb_id'].upper()} "
+                                           + ('complex' if sum(complex_copies.values()) > 1 else 'one copy'),
+                    'subtitle': f"Assembly {entry['assembly']}: "
+                                f"{_composition_text(complex_copies, names or {})}",
+                })
+        # The complex the spectrum holds is shown first
+        sources = shown + sources
     entries = {pdb_source(entry): entry for entry in pdb_entries}
     for source, entry in entries.items():
         if online or store.find(pdb_key(key, entry)) is not None:
@@ -417,12 +557,28 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
             **result, 'status': 'ok', 'source_id': source, 'format': meta.get('format', 'pdb'),
             'data': path.read_text(errors='replace'), 'source': meta.get('source', 'upload'),
             'name': meta.get('name'), 'url': meta.get('url'), 'label': label,
+            **({'chain_colors': chain_colors(complex_copies, complexes[source])}
+               if source in complexes else {}),
         }
 
     def resolve(source):
         """(found, error) of one source, downloading it when allowed."""
         if source == 'upload':
             return upload, None
+        if source in complexes:
+            entry = complexes[source]
+            ckey = f"{complex_key(complex_copies)}.{entry['pdb_id']}-{entry['assembly']}"
+            found = store.find(ckey)
+            if found is not None or not online:
+                return found, None
+
+            def fetch_assembly():
+                data = fetch_complex_structure(entry, session)
+                store.save(ckey, data, 'cif', 'pdb',
+                           f"PDB {entry['pdb_id'].upper()}, assembly {entry['assembly']}",
+                           PDBE_ENTRY.format(pdb=entry['pdb_id']))
+            error = _download(f'{ckey}:{source}', now, fetch_assembly)
+            return store.find(ckey), error and f"PDB {entry['pdb_id'].upper()} complex: {error}"
         if source == 'alphafold':
             if alphafold is not None or not online:
                 return alphafold, None
@@ -487,7 +643,7 @@ def apply_structure_action(store: StructureStore, action) -> tuple[bool, str | N
     if action.get('op') == 'source':
         source = action.get('source')
         if not isinstance(source, str) or not re.fullmatch(
-                r'upload|alphafold|pdb:[0-9a-z]{4}:[A-Za-z0-9]{1,4}', source):
+                r'upload|alphafold|pdb:[0-9a-z]{4}:[A-Za-z0-9]{1,4}|complex:[0-9a-z]{4}:[A-Za-z0-9_-]{1,8}', source):
             return False, None
         if store.choice(key) == source:
             return False, None

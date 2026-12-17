@@ -15,6 +15,7 @@ from src import analysis, sample_type
 from src.quant import isobaric
 from src.parse.tnt import parseTnT
 from src.parse.deconv import parseDeconv
+from src.parse import stoichiometry
 from src.parse.tolerance import deconvolved_tolerance
 from src.quant.run import (
     CONSENSUS_EXCLUDE, SETTINGS_KEY, compare_isobaric, compare_runs, design_of, reusable_runs, run_name,
@@ -48,6 +49,10 @@ EXAMPLE_FOLDERS = {
     'Label-free_SpikeIn-0.1x_R2.mzML': 'Label-free comparison',
     # iodoTMT sixplex of an E. coli ratio mix
     'Isobaric_TMT6_Ecoli-Ratio.mzML': 'TMT 6-plex',
+    # Native complexes, their oligomeric state reported with PDB structures
+    'Native-complex_GrpE-DnaK_HCD.mzML': 'Native complexes',
+    'Native-complex_MDH-dimer_HCD.mzML': 'Native complexes',
+    'Native-complex_AqpZ-tetramer_EThcD.mzML': 'Native complexes',
 }
 # Example file -> its folder, as upload_widget(fallback=...) takes it
 EXAMPLE_DATA = {f'{EXAMPLE_DIR}/{name}': folder for name, folder in EXAMPLE_FOLDERS.items()}
@@ -66,6 +71,20 @@ FLASHTNT_FLAGS = [
     'ex:skip_precursor_inference', 'tag:allow_gap',
 ]
 FLASHANNOTATOR_FLAGS = ['algorithm:report_decoy_envelopes']
+# The stoichiometry of a native ion is a run of its own (see _stoichiometry);
+# its switch and MS1 file are drawn by the workflow, not with the tool's parameters
+FLASHANNOTATOR_EXCLUDE = ['ion_type', 'oligomer', 'oligomer_ms1']
+OLIGOMER_KEY = 'oligomer'
+OLIGOMER_MS1_KEY = 'oligomer-ms1'
+OLIGOMER_HELP = (
+    'How many copies of each identified protein the isolated native ion held (its oligomeric '
+    'state), from the isolation m/z and the masses of the identified proteoforms. A complex '
+    'of several proteins is named with the copies of each.'
+)
+OLIGOMER_MS1_HELP = (
+    'Optional: an MS1 run of the same sample. Its charge state series tells whether the ion '
+    'is a multiple (a dimer of what the isolation m/z alone suggests, for example).'
+)
 
 # MS data the workflows accept. Thermo .raw and Bruker timsTOF .d are converted
 # to mzML (CommandExecutor.convert_to_mzml) before FLASHDeconv runs.
@@ -540,7 +559,7 @@ class TopDownWorkflow(WorkflowManager):
                 # FLASHAnnotator Configuration (ion types follow FLASHTnT)
                 self.ui.input_TOPP(
                     'FLASHAnnotator',
-                    exclude_parameters=['ion_type'],
+                    exclude_parameters=FLASHANNOTATOR_EXCLUDE,
                     display_subsections=True,
                     display_tool_name=False,
                     # Internal fragments follow the sample type: off for a
@@ -548,9 +567,26 @@ class TopDownWorkflow(WorkflowManager):
                     custom_defaults={'algorithm:internal_ions': 'false'},
                     flag_parameters=FLASHANNOTATOR_FLAGS,
                 )
+                if self._current_sample_type() == sample_type.NATIVE:
+                    self._stoichiometry_settings()
         if quant == analysis.LABEL_FREE:
             with t["Linking runs"]:
                 comparison_settings(self)
+
+    def _stoichiometry_settings(self) -> None:
+        """Native samples: the oligomeric state of the isolated ion, with an
+        optional MS1 run of the same sample."""
+        st.markdown('**Stoichiometry**')
+        self.ui.input_widget(
+            OLIGOMER_KEY, name='Stoichiometry of the isolated ion', widget_type='checkbox',
+            default=True, help=OLIGOMER_HELP, reactive=True,
+        )
+        if self.current_params().get(OLIGOMER_KEY, True):
+            self.ui.select_input_file(
+                OLIGOMER_MS1_KEY, name='MS1 of the same sample (optional)', multiple=False,
+                upload=dict(file_types=['mzML', 'raw']),
+            )
+            st.caption(OLIGOMER_MS1_HELP)
 
     def _recommend_sample_type(self, current) -> None:
         """Recommend native or lysate settings for the selected files, and
@@ -659,6 +695,55 @@ class TopDownWorkflow(WorkflowManager):
             custom_params=annotator_params,
         ):
             raise RuntimeError(f'FLASHAnnotator failed for {current_base}.')
+        if self._wants_stoichiometry():
+            self._stoichiometry(in_mzml, folder_path, annotator_params, current_base)
+
+    def _wants_stoichiometry(self) -> bool:
+        """A native sample with the stoichiometry switch on."""
+        native = self.executor.parameter_manager.get_parameters_from_json().get('FLASHTnT', {}).get('native', False)
+        return sample_type.is_on(native) and bool(self.params.get(OLIGOMER_KEY, True))
+
+    def _oligomer_ms1(self):
+        """The MS1 run picked for the stoichiometry, as mzML, or None."""
+        picked = self.params.get(OLIGOMER_MS1_KEY)
+        if not picked:
+            return None
+        converted = self.executor.convert_to_mzml([picked])
+        if not converted:
+            self.logger.log(f'The MS1 file {basename(str(picked))} could not be read; the '
+                            'stoichiometry is found from the isolation m/z alone.')
+            return None
+        return converted[0]
+
+    def _stoichiometry(self, in_mzml, folder_path, annotator_params, current_base):
+        """FLASHAnnotator on the PrSMs with -oligomer: how many copies of each
+        identified protein the isolated native ion held. Never fails the run:
+        an OpenMS without the option, or a failed call, is logged and skipped."""
+        manager = self.executor.parameter_manager
+        manager.create_ini('FLASHAnnotator')
+        ini = Path(manager.ini_dir, 'FLASHAnnotator.ini')
+        if not ini.exists() or 'name="oligomer"' not in ini.read_text(errors='ignore'):
+            self.logger.log('This OpenMS has no stoichiometry in FLASHAnnotator (-oligomer); skipping it.')
+            return
+        prsms = join(folder_path, 'prsms.tsv')
+        if not exists(prsms):
+            self.logger.log(f'No PrSMs for {current_base}: no stoichiometry.')
+            return
+        self.logger.log("-> Finding the stoichiometry of the isolated ions...")
+        io = {'in': [in_mzml], 'in_prsm': [prsms], 'out': [join(folder_path, 'stoichiometry.tsv')]}
+        ms1 = self._oligomer_ms1()
+        if ms1 is not None:
+            io['oligomer_ms1'] = [str(ms1)]
+        params = dict(annotator_params, oligomer='true')
+        if not self.executor.run_topp('FLASHAnnotator', input_output=io, custom_params=params):
+            self.logger.log(f'The stoichiometry of {current_base} could not be found; the run goes on without it.')
+            return
+        if ms1 is not None:
+            # The Viewer draws the charge states of each composition from these peaks
+            try:
+                stoichiometry.write_peaks(stoichiometry.ms1_peaks(ms1), join(folder_path, 'oligomer_ms1.tsv'))
+            except Exception as error:  # pylint: disable=broad-except
+                self.logger.log(f'The MS1 peaks of {basename(str(ms1))} could not be kept: {error}')
 
     def _parse(self, dataset_id, identify):
         """Turn the stored outputs of a run into the Viewer's tables."""
@@ -683,6 +768,14 @@ class TopDownWorkflow(WorkflowManager):
             annotated_protein_tsv=annotation.get('annotated_tsv'),
             logger=self.logger
         )
+        stored = self.file_manager.get_results(dataset_id, ['stoichiometry_tsv'], partial=True)
+        if stored.get('stoichiometry_tsv'):
+            results = stoichiometry.read_stoichiometry(stored['stoichiometry_tsv'])
+            self.file_manager.store_data(dataset_id, 'stoichiometry', results.to_dict('records'))
+        peaks = self.file_manager.get_results(dataset_id, ['oligomer_ms1_tsv'], partial=True)
+        if peaks.get('oligomer_ms1_tsv'):
+            self.file_manager.store_data(dataset_id, 'stoichiometry_ms1',
+                                         stoichiometry.read_peaks(peaks['oligomer_ms1_tsv']))
 
     def _prepare_go_terms(self, dataset_ids):
         """Look up the GO terms of the identified proteins and store each
