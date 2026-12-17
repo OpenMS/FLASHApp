@@ -4,7 +4,7 @@
 #
 #    pip-compile --output-file=requirements.txt pyproject.toml
 #
-altair==6.3.0
+altair==6.4.0
     # via streamlit
 attrs==26.1.0
     # via
@@ -32,7 +32,7 @@ gitdb==4.0.12
     # via gitpython
 gitpython==3.2.1
     # via streamlit
-idna==3.20
+idna==3.22
     # via requests
 jinja2==3.1.6
     # via
@@ -154,4 +154,4 @@ reportlab>=4.0
 
 # Insight components of the shared Viewer and the visualization library (src/viz/).
 # Pinned exactly: the apps take this pin from the template and do not pin it again.
-openms-insight==0.7.13
+openms-insight==0.7.14
