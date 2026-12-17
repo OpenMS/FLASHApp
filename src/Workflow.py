@@ -1057,6 +1057,10 @@ class IdaWorkflow(WorkflowManager):
     def execution(self) -> bool:
         from src import flashida_folder, flashida_method
 
+        # Taken once: a single run that cannot start, or is stopped, is not left for the next start
+        single = flashida.read_single_run(self.workflow_dir)
+        flashida.clear_single_run(self.workflow_dir)
+
         params = self.parameter_manager.get_parameters_from_json()
         folder = str(params.get('method-folder') or '').strip()
 
@@ -1072,12 +1076,8 @@ class IdaWorkflow(WorkflowManager):
             self.logger.log(f"Raw file folder '{raw_dir}' is not a folder.")
             return False
 
-        single = flashida.read_single_run(self.workflow_dir)
         if single:
-            try:
-                return self._single_run(exe, raw_dir, folder, single)
-            finally:
-                flashida.clear_single_run(self.workflow_dir)
+            return self._single_run(exe, raw_dir, folder, single)
 
         runs = flashida_method.load_runs(self.workflow_dir)
         if not runs:

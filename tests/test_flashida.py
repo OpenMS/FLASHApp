@@ -304,3 +304,13 @@ def test_newest_sequence_skips_a_file_it_cannot_read(tmp_path, monkeypatch):
 
     monkeypatch.setattr(flashida.Path, 'stat', stat)
     assert flashida.newest_sequence(tmp_path).name == 'a.sld'
+
+
+def test_a_sequence_started_after_a_single_run_is_not_a_single_run(tmp_path):
+    single = {"raw": "HeLa_R2", "method_file": "Top-down"}
+    flashida.prepare_start(tmp_path, single)
+    assert flashida.read_single_run(tmp_path) == single
+    assert flashida.read_status(tmp_path)["single"] == single
+    flashida.prepare_start(tmp_path)
+    assert flashida.read_single_run(tmp_path) is None
+    assert not flashida.read_status(tmp_path).get("single")
