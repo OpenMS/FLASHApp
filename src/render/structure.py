@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -69,6 +70,23 @@ _UNIPROT = re.compile(
 )
 
 _failures: dict[str, tuple[float, str]] = {}
+
+# What the download running in this thread is doing: a dict with ``message``,
+# ``done`` and ``total`` (bytes), set by a structure job (get_structure_async)
+_progress = threading.local()
+
+
+def _report(message=None, done=None, total=None):
+    """Tell the structure job running in this thread what it is doing."""
+    sink = getattr(_progress, 'sink', None)
+    if sink is None:
+        return
+    if message is not None:
+        sink.update(message=message, done=0, total=None)
+    if total is not None:
+        sink['total'] = total
+    if done is not None:
+        sink['done'] = done
 
 
 def uniprot_accession(accession) -> str | None:
@@ -202,9 +220,15 @@ def _get(session, url, max_bytes=MAX_BYTES):
     response = session.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
                            headers={'User-Agent': USER_AGENT})
     response.raise_for_status()
+    try:
+        total = int((getattr(response, 'headers', None) or {}).get('Content-Length') or 0)
+    except (TypeError, ValueError):
+        total = 0
+    _report(done=0, total=total)
     data = bytearray()
     for chunk in response.iter_content(65536):
         data.extend(chunk)
+        _report(done=len(data))
         if len(data) > max_bytes:
             raise ValueError('structure file too large')
     return bytes(data)
@@ -213,6 +237,7 @@ def _get(session, url, max_bytes=MAX_BYTES):
 def fetch_alphafold(accession: str, session=None):
     """(data, format, model name, entry url) of the AlphaFold DB model."""
     session = session or requests.Session()
+    _report(f'Looking up the AlphaFold DB model of {accession}')
     entries = json.loads(_get(session, ALPHAFOLD_API.format(accession=accession), 1024 * 1024))
     if not entries:
         raise LookupError('no AlphaFold DB model')
@@ -220,6 +245,7 @@ def fetch_alphafold(accession: str, session=None):
     url = entry.get('pdbUrl') or entry.get('cifUrl')
     if not url:
         raise LookupError('no AlphaFold DB model file')
+    _report(f'Downloading the AlphaFold DB model of {accession}')
     data = _get(session, url)
     fmt = structure_format(url, data)
     if fmt is None:
@@ -233,6 +259,7 @@ def fetch_pdb_entries(accession: str, session=None):
     (its best chain) as ``{pdb_id, chain, method, resolution, start, end,
     coverage}``. Empty when the PDB has none."""
     session = session or requests.Session()
+    _report(f'Looking up PDB entries of {accession}')
     try:
         body = json.loads(_get(session, PDBE_BEST.format(accession=accession), 4 * 1024 * 1024))
     except requests.HTTPError as error:
@@ -310,6 +337,7 @@ def fetch_complex_entries(copies, session=None):
         common = set(ids) if common is None else common & set(ids)
     found = []
     for pdb_id in [p for p in order or [] if p in (common or set())][:MAX_COMPLEX_ENTRIES]:
+        _report(f'Looking up the assemblies of PDB {pdb_id.upper()}')
         match = _matching_assembly(pdb_id, copies, session)
         if match is not None:
             found.append({'pdb_id': pdb_id, 'assembly': match[0], 'chains': match[1]})
@@ -319,6 +347,7 @@ def fetch_complex_entries(copies, session=None):
 def fetch_complex_structure(entry, session=None):
     """mmCIF bytes of a complex's assembly (its first model)."""
     session = session or requests.Session()
+    _report(f"Downloading PDB {entry['pdb_id'].upper()}, assembly {entry['assembly']}")
     data = _get(session, PDBE_ASSEMBLY_N.format(pdb=entry['pdb_id'], assembly=entry['assembly']))
     if structure_format('entry.cif', data) != 'cif' or b'ATOM' not in data:
         raise LookupError('no atoms in this assembly')
@@ -379,6 +408,7 @@ def fetch_pdb_structure(pdb_id: str, chain: str, session=None):
     session = session or requests.Session()
     error = None
     for url, what in PDB_FILES:
+        _report(f'Downloading PDB {pdb_id.upper()}' + (f' ({what})' if what else f', chain {chain}'))
         try:
             data = _get(session, url.format(pdb=pdb_id, chain=chain))
         except (requests.ConnectionError, requests.Timeout):
@@ -621,6 +651,69 @@ def get_structure(store: StructureStore, accession, download=True, session=None,
     return {**result, 'status': 'missing', 'message': (
         f'No structure stored for {key}.{hint} Upload a PDB or mmCIF file for it here.'
     )}
+
+
+# Structure jobs running in the background, by (store, accession, picked
+# structure, complex): see get_structure_async
+_jobs: dict[tuple, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+def _run_job(job, store, accession, kwargs):
+    _progress.sink = job['progress']
+    try:
+        job['result'] = get_structure(store, accession, **kwargs)
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        # Shown in the Structure View, never left to stop the thread silently
+        job['result'] = {'accession': str(accession), 'status': 'unavailable',
+                         'message': f'The structure could not be loaded: {_describe(error)}'}
+    finally:
+        _progress.sink = None
+
+
+def loading_progress(progress):
+    """Share (0 to 1) of the running download, or None when its size is unknown."""
+    total, done = progress.get('total') or 0, progress.get('done') or 0
+    if total <= 0:
+        return None
+    # A compressed transfer may deliver more bytes than it announced
+    return min(done / total, 0.99)
+
+
+def get_structure_async(store: StructureStore, accession, download=True, wait=0.3, **kwargs):
+    """get_structure without holding up the page: what has to be downloaded is
+    fetched in a background thread. Returns its result when it is ready within
+    ``wait`` seconds, else ``{'status': 'loading', 'message', 'progress'}``
+    (``progress`` 0 to 1, None while the size is unknown); calling again with
+    the same arguments follows the same download."""
+    key = structure_key(accession)
+    if not download or key is None or uniprot_accession(accession) is None:
+        # Nothing to download: only stored files are read
+        return get_structure(store, accession, download=download, **kwargs)
+    copies = kwargs.get('complex_copies')
+    job_key = (str(store.root), str(accession), store.choice(key),
+               complex_key(copies) if copies else None)
+    with _jobs_lock:
+        job = _jobs.get(job_key)
+        if job is None:
+            job = {'progress': {'message': 'Looking for structures', 'done': 0, 'total': None},
+                   'result': None}
+            job['thread'] = threading.Thread(
+                target=_run_job, args=(job, store, accession, {'download': download, **kwargs}),
+                name=f'structure-{key}', daemon=True,
+            )
+            _jobs[job_key] = job
+            job['thread'].start()
+    job['thread'].join(wait)
+    if job['thread'].is_alive():
+        progress = dict(job['progress'])
+        return {'accession': str(accession), 'status': 'loading',
+                'message': progress.get('message') or 'Looking for structures',
+                'progress': loading_progress(progress)}
+    with _jobs_lock:
+        if _jobs.get(job_key) is job:
+            del _jobs[job_key]
+    return job['result']
 
 
 def upload_key(key):

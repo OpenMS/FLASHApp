@@ -14,6 +14,7 @@ import shutil
 import threading
 import time
 from functools import lru_cache
+from importlib import import_module
 from pathlib import Path
 
 import polars as pl
@@ -49,7 +50,7 @@ from src.common.plot_style import PEAK, PICKED, spectrum_styling
 from src.render import proteoform_edits, teaching
 from src.render.sequence import getFragmentDataFromSeq
 from src.render.structure import (
-    StructureStore, download_enabled, get_structure, structure_dir, structure_key,
+    StructureStore, download_enabled, get_structure_async, structure_dir, structure_key,
     uniprot_accession,
 )
 from src.render.structure_files import structure_action_handler, upload_errors
@@ -141,6 +142,11 @@ EDIT_IDENTIFIER = 'sequence_edit'
 # with an openms-insight release without it
 FRAGMENT_MATCHES_IDENTIFIER = 'fragment_matches'
 FRAGMENT_MARKS = hasattr(DeconvolvedSpectrum, 'set_fragment_matches_identifier')
+# An openms-insight whose Structure View draws a loading bar
+_LOADING_STATUS = 'loading' in getattr(
+    import_module('openms_insight.components.protein_structure_view'), 'STRUCTURE_STATUSES', ())
+# How often a Structure View waiting for a download looks at it (seconds)
+STRUCTURE_POLL_SECONDS = 0.5
 # openms-insight releases whose LinePlot marks labelled x positions (x_markers)
 X_MARKERS = 'x_markers' in inspect.signature(LinePlot.__init__).parameters
 # Reporter ions of neighbouring TMT channels are 0.0063 m/z apart
@@ -1003,22 +1009,70 @@ def _build(comp_name, file_manager, dataset_id, tool, state_manager):
         return component, {}
 
     if comp_name == 'structure_view':
-        component = _component(
-            ProteinStructureView, f'{comp_name}-{tool}', fm, ds,
-            ['sequence_data', 'protein_dfs', 'scan_table', 'sequence_view', 'settings'],
-            lambda: dict(
-                data=insight_data.proteoform_sequences(fm, ds),
-                **structure_view.settings(fm.get_results(ds, ['settings'])['settings']),
-            ),
-        )
         structure, partners = _structure(fm, ds, state_manager.get_selection('protein'))
-        component.set_structure(structure)
-        if hasattr(component, 'set_partners'):
-            component.set_partners(partners)
-        component.on_structure_action(structure_action_handler(structure_dir(fm)))
-        return component, {}
+        return _structure_component(fm, ds, tool, structure, partners), {}
 
     raise ValueError(f'Unknown viewer component {comp_name!r}')
+
+
+def _structure_component(fm, ds, tool, structure, partners):
+    """The Structure View showing ``structure`` (see _structure)."""
+    component = _component(
+        ProteinStructureView, f'structure_view-{tool}', fm, ds,
+        ['sequence_data', 'protein_dfs', 'scan_table', 'sequence_view', 'settings'],
+        lambda: dict(
+            data=insight_data.proteoform_sequences(fm, ds),
+            **structure_view.settings(fm.get_results(ds, ['settings'])['settings']),
+        ),
+    )
+    component.set_structure(_shown_structure(structure))
+    if hasattr(component, 'set_partners'):
+        component.set_partners(partners)
+    component.on_structure_action(structure_action_handler(structure_dir(fm)))
+    return component
+
+
+def _render_structure_view(file_manager, dataset_id, tool, state_manager, key):
+    """The Structure View. A structure that is still downloading does not hold
+    up the page: the view shows how far the download is and checks on it twice
+    a second, then the page is drawn again with the structure."""
+    request, partners = _structure_request(
+        file_manager, dataset_id, state_manager.get_selection('protein'))
+    structure = _fetch_structure(request)
+    component = _structure_component(file_manager, dataset_id, tool, structure, partners)
+    if not _is_loading(structure):
+        component(key=key, state_manager=state_manager, help=teaching.help())
+        return
+    first = [True]
+
+    def poll():
+        # A fragment that runs on its own may run in another thread, where
+        # the result store (SQLite) cannot be used: only the download is
+        # asked about again, and the component built above is reused.
+        shown = structure
+        if not first[0]:
+            shown = _fetch_structure(request)
+            if not _is_loading(shown):
+                # Drawn with the whole page, so it links with the other views
+                st.rerun()
+            component.set_structure(_shown_structure(shown))
+        first[0] = False
+        with teaching.drawing('structure_view'):
+            component(key=key, state_manager=state_manager, help=teaching.help())
+
+    st.fragment(poll, run_every=STRUCTURE_POLL_SECONDS)()
+
+
+def _shown_structure(structure):
+    """The structure as the installed openms-insight can show it: one
+    without the loading state shows a loading structure as a notice."""
+    if structure is not None and structure.get('status') == 'loading' and not _LOADING_STATUS:
+        return {**structure, 'status': 'missing'}
+    return structure
+
+
+def _is_loading(structure):
+    return structure is not None and structure.get('status') == 'loading'
 
 
 def _oligomer_of(file_manager, dataset_id, picked):
@@ -1064,6 +1118,15 @@ def _structure(file_manager, dataset_id, protein_index):
     """(structure, partners) of the selected proteoform for the Structure
     View (see src/render/structure.py and _partners); (None, []) while no
     proteoform is selected."""
+    request, partners = _structure_request(file_manager, dataset_id, protein_index)
+    return _fetch_structure(request), partners
+
+
+def _structure_request(file_manager, dataset_id, protein_index):
+    """(what to ask get_structure_async for, partners) of the selected
+    proteoform; (None, []) while none is selected. The request holds no
+    reference to the result store, so a Structure View that checks on a
+    download from a fragment's own thread can ask again with it."""
     if protein_index is None:
         return None, []
     proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
@@ -1076,15 +1139,25 @@ def _structure(file_manager, dataset_id, protein_index):
         copies, names = override.get('copies'), override.get('names')
     else:
         copies, names = _oligomer_of(file_manager, dataset_id, picked)
-    structure = get_structure(
-        StructureStore(structure_dir(file_manager)), match.iloc[0],
+    request = {'root': structure_dir(file_manager), 'accession': match.iloc[0],
+               'complex_copies': copies, 'names': names}
+    return request, _partners(proteins, picked, copies, names)
+
+
+def _fetch_structure(request):
+    """The structure the request names: stored, downloaded, or 'loading'
+    while its download runs in the background."""
+    if request is None:
+        return None
+    structure = get_structure_async(
+        StructureStore(request['root']), request['accession'],
         download=download_enabled(st.session_state.get('settings')),
-        complex_copies=copies, names=names,
+        complex_copies=request['complex_copies'], names=request['names'],
     )
-    error = upload_errors().get(structure_key(match.iloc[0]))
+    error = upload_errors().get(structure_key(request['accession']))
     if error is not None:
         structure['upload_error'] = error
-    return structure, _partners(proteins, picked, copies, names)
+    return structure
 
 
 # (name, data, results it is built from); titles and axes are the library's
@@ -1607,6 +1680,9 @@ def _draw_cell(comp_name, file_manager, dataset_id, tool, state_manager, key, on
         return
     if comp_name == 'native_ms1':
         _render_native_ms1(file_manager, dataset_id, state_manager, key)
+        return
+    if comp_name == 'structure_view':
+        _render_structure_view(file_manager, dataset_id, tool, state_manager, key)
         return
     if comp_name == 'go_enrichment':
         from src.render import go_view
