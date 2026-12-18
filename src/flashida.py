@@ -124,6 +124,20 @@ def raw_files_newest_first(folder) -> list:
 STATUS_FILE = 'ida-status.json'
 
 
+def prepare_start(workflow_dir, single=None) -> None:
+    """Set what the next start acquires: ``single`` ({raw, method_file}), or
+    the sequence of the runs table (None).
+
+    The new process takes many seconds to write its first status, and until
+    then the page tells a single run from a sequence by the status there is:
+    the one of the last acquisition is replaced here. So is the request of a
+    single run whose process ended before it took it."""
+    clear_single_run(workflow_dir)
+    if single:
+        write_single_run(workflow_dir, single['raw'], single['method_file'])
+    write_status(workflow_dir, {'single': dict(single)} if single else {})
+
+
 def read_status(workflow_dir) -> dict:
     try:
         return json.loads(Path(workflow_dir, STATUS_FILE).read_text(encoding='utf-8'))
