@@ -23,6 +23,31 @@ VERSION = 2
 # Built-in preset that the pattern dialog proposes for wash runs.
 WASH_PRESET = 'Wash'
 
+# What a run may keep for Xcalibur besides its name: key -> (heading, column of
+# an Xcalibur sequence CSV). FLASHIda itself does not read them.
+XCALIBUR_FIELDS = {'vial': ('Vial position', 'Position'),
+                   'inj_vol': ('Injection volume', 'Inj Vol'),
+                   'xcal_method': ('Xcalibur method', 'Instrument Method')}
+
+
+def xcalibur_fields(run: dict) -> dict:
+    """The Xcalibur fields a run has filled in."""
+    return {k: run[k] for k in XCALIBUR_FIELDS if run.get(k)}
+
+
+def with_field(run: dict, key: str, value) -> dict:
+    """``run`` with an Xcalibur field set, or without it when ``value`` is
+    empty. Raises ValueError for an injection volume that is not a number."""
+    value = str(value or '').strip()
+    if key == 'inj_vol' and value:
+        value = value.replace(',', '.')
+        if not re.fullmatch(r'\d+(\.\d+)?|\.\d+', value):
+            raise ValueError('The injection volume is a number in µL, such as 2.5.')
+    out = {k: v for k, v in run.items() if k != key}
+    if value:
+        out[key] = value
+    return out
+
 
 # --- export and import ------------------------------------------------------------
 
@@ -38,17 +63,21 @@ def export_runs(runs: list, folder=None) -> str:
         method = ff.run_method(r, folder)
         if method is not None:
             entry['method'] = method
+        entry.update(xcalibur_fields(r))
         out.append(entry)
     return json.dumps({'format': FORMAT, 'version': VERSION, 'runs': out}, indent=2)
 
 
 def export_csv(runs: list) -> str:
-    """The run names (and their methods) as CSV, in table order."""
+    """The run names (and their methods) as CSV, in table order, with a column
+    for each Xcalibur field some run has filled in."""
+    fields = [k for k in XCALIBUR_FIELDS if any(r.get(k) for r in runs)]
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator='\r\n')
-    w.writerow(['Row', 'Raw file name', 'Method'])
+    w.writerow(['Row', 'Raw file name', 'Method'] + [XCALIBUR_FIELDS[k][0] for k in fields])
     for i, r in enumerate(runs, 1):
-        w.writerow([i, r.get('name', ''), r.get('method_file') or r.get('preset') or ''])
+        w.writerow([i, r.get('name', ''), r.get('method_file') or r.get('preset') or '']
+                   + [r.get(k) or '' for k in fields])
     return buf.getvalue()
 
 
@@ -62,8 +91,9 @@ XCALIBUR_COLUMNS = ['Sample Type', 'File Name', 'Sample ID', 'Path', 'Instrument
 
 def export_xcalibur_csv(runs: list, path: str = '', instrument_method: str = '') -> str:
     """The runs as an Xcalibur sequence CSV: one Unknown sample per run, its
-    raw file name as File Name and Sample Name, writing into ``path`` with the
-    instrument method ``instrument_method`` (both may be left for Xcalibur)."""
+    raw file name as File Name and Sample Name, writing into ``path``, with its
+    vial position, injection volume and Xcalibur method. ``instrument_method``
+    is for the runs without their own (all may be left for Xcalibur)."""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator='\r\n')
     w.writerow(['Bracket Type=4', ''])
@@ -73,14 +103,16 @@ def export_xcalibur_csv(runs: list, path: str = '', instrument_method: str = '')
         row.update({'Sample Type': 'Unknown', 'File Name': r.get('name', ''), 'Path': path,
                     'Instrument Method': instrument_method, 'Sample Wt': '0', 'Sample Vol': '0',
                     'ISTD Amt': '0', 'Dil Factor': '1', 'Sample Name': r.get('name', '')})
+        row.update({XCALIBUR_FIELDS[k][1]: v for k, v in xcalibur_fields(r).items()})
         w.writerow([row[c] for c in XCALIBUR_COLUMNS])
     return buf.getvalue()
 
 
 def csv_runs(data) -> tuple:
     """(runs, has methods) of a CSV sequence: an Xcalibur sequence CSV (its
-    File Name column, no methods) or the table Export sequence writes (Raw file
-    name and Method). Raises ValueError for any other CSV."""
+    File Name column, no FLASHIda methods) or the table Export sequence writes
+    (Raw file name and Method), both with the Xcalibur fields they fill in.
+    Raises ValueError for any other CSV."""
     if isinstance(data, bytes):
         try:
             data = data.decode('utf-8-sig')
@@ -89,12 +121,14 @@ def csv_runs(data) -> tuple:
     rows = list(csv.reader(io.StringIO(data)))
     for i, row in enumerate(rows):
         cells = [c.strip() for c in row]
-        for column, method in (('File Name', None), ('Raw file name', 'Method')):
+        for column, method, heading in (('File Name', None, 1), ('Raw file name', 'Method', 0)):
             if column in cells:
                 at = cells.index(column)
                 m_at = cells.index(method) if method in cells else None
+                fields = {k: cells.index(h[heading]) for k, h in XCALIBUR_FIELDS.items() if h[heading] in cells}
                 runs = [{'name': r[at].strip(),
-                         'method_file': (r[m_at].strip() or None) if m_at is not None and len(r) > m_at else None}
+                         'method_file': (r[m_at].strip() or None) if m_at is not None and len(r) > m_at else None,
+                         **{k: r[f].strip() for k, f in fields.items() if len(r) > f and r[f].strip()}}
                         for r in rows[i + 1:] if len(r) > at and r[at].strip()]
                 return runs, m_at is not None
     raise ValueError('This CSV is neither an Xcalibur sequence (no "File Name" column) nor a table '
@@ -133,6 +167,7 @@ def parse_runs(text) -> list:
             run['method'] = method
         if isinstance(r.get('preset'), str):
             run['preset'] = r['preset']
+        run.update({k: str(v) for k, v in xcalibur_fields(r).items()})
         runs.append(run)
     return runs
 
@@ -152,7 +187,7 @@ def into_folder(runs: list, folder) -> tuple:
                     written.append(name)
                 else:
                     missing.append(name)
-            out.append({'name': r['name'], 'method_file': name})
+            out.append({'name': r['name'], 'method_file': name, **xcalibur_fields(r)})
         else:
             legacy.append(len(out))
             out.append(r)
@@ -339,6 +374,49 @@ def with_inserts(names: list, inserts: list, prefix: str = '', date: str = '', s
                         break
                 used.add(new.casefold())
                 out.append({'name': new, 'kind': kind, 'wash': kind == 'wash'})
+    return out
+
+
+def randomize(runs: list, wash_every: int = 0, wash_method=None, seed=None) -> list:
+    """The runs with the sample runs in a random order.
+
+    ``wash_every`` puts a wash after every so many sample runs (none after the
+    last): washes of the table are used first, missing ones are added
+    (``<date>_wash_<n>``, with the Xcalibur fields of a wash there is), extra
+    ones are dropped, and each gets ``wash_method``. 0 leaves the washes where
+    they are. QC standards and blanks keep their places between the samples."""
+    methods = {'wash': wash_method, 'qc': None, 'blank': None}
+    kinds = [insert_kind(r, methods) for r in runs]
+    washes = [r for r, k in zip(runs, kinds) if k == 'wash']
+    samples = [r for r, k in zip(runs, kinds) if k is None]
+    random.Random(seed).shuffle(samples)
+    if not wash_every:
+        left = iter(samples)
+        return [next(left) if k is None else r for r, k in zip(runs, kinds)]
+
+    taken = {(r.get('name') or '').casefold() for r in runs}
+    like = xcalibur_fields(washes[0]) if washes else {}
+    spare, left, out, n, done = list(washes), iter(samples), [], 0, 0
+    for run, kind in zip(runs, kinds):
+        if kind == 'wash':
+            continue
+        if kind is not None:
+            out.append(run)
+            continue
+        out.append(next(left))
+        done += 1
+        if done % wash_every or done == len(samples):
+            continue
+        if spare:
+            wash = spare.pop(0)
+        else:
+            while True:
+                n += 1
+                name = wash_run_name('{date}_wash_{n}', '', today(), '', n)
+                if name.casefold() not in taken:
+                    break
+            wash = {'name': name, **like}
+        out.append({**wash, 'method_file': wash_method, 'kind': 'wash'})
     return out
 
 

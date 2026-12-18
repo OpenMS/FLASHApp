@@ -748,7 +748,8 @@ def import_dialog(workflow_dir, folder) -> None:
     upload = st.file_uploader('Sequence', type=['json', 'sld', 'csv'], key='ida-imp-file',
                               help='A sequence exported here with **Export sequence** (.json: names and '
                                    'methods; .csv: the table), or an Xcalibur sequence (.sld, or .csv exported '
-                                   'from Xcalibur): only the raw file names are taken from those.')
+                                   'from Xcalibur): the raw file names are taken from those, and from '
+                                   'the .csv also vial position, injection volume and Xcalibur method.')
     # The file says what it is: FLASHApp's sequence (.json), Xcalibur's (.sld), or a CSV of either
     suffix = Path(upload.name).suffix.lower() if upload is not None else '.json'
     source = {'.sld': 'sld', '.csv': 'csv'}.get(suffix, 'json')
@@ -772,7 +773,7 @@ def import_dialog(workflow_dir, folder) -> None:
                 parsed = fs.runs_from_names(fs.sld_names(upload.getvalue()), pick)
             else:
                 parsed = (csv_parsed if csv_methods
-                          else fs.runs_from_names([r['name'] for r in csv_parsed], pick))
+                          else [dict(r, method_file=pick) for r in csv_parsed])
         except ValueError as e:
             st.error(str(e))
             parsed = []
@@ -789,10 +790,13 @@ def import_dialog(workflow_dir, folder) -> None:
                             else f'{m} (not in the method folder)'
                     return f"{r.get('preset') or r['name']} (saved to the method folder)"
                 st.caption(f'{len(parsed)} run{"s" if len(parsed) != 1 else ""} in the file'
-                           + ('. Only the names are taken; every run gets the method picked above.'
+                           + ('. Every run gets the method picked above.'
                               if names_only else '.'))
                 st.dataframe(pd.DataFrame({'Raw file name': [r['name'] for r in parsed],
-                                           'Method': [shown(r) for r in parsed]}),
+                                           'Method': [shown(r) for r in parsed],
+                                           **{h: [r.get(k, '') for r in parsed]
+                                              for k, (h, _) in fs.XCALIBUR_FIELDS.items()
+                                              if any(r.get(k) for r in parsed)}}),
                              hide_index=True, use_container_width=True, height=min(36 + 35 * len(parsed), 250))
     combined, duplicates = fs.combine(runs, parsed, mode)
     if parsed:
@@ -964,7 +968,7 @@ def pattern_dialog(workflow_dir, folder) -> None:
 def _clipboard_bar(workflow_dir, runs: list, selected: list) -> None:
     clip = st.session_state.get(CLIPBOARD_KEY)
     with st.container(border=True):
-        a, c, d, b = st.columns([3.2, 1.3, 1.3, 1.9], vertical_alignment='center')
+        a, c, d, f, b = st.columns([2.6, 1.3, 1.3, 1.4, 1.9], vertical_alignment='center')
         if clip:
             a.markdown(f"📋 Copied: the method **{clip['method_file']}** of {clip['name'] or 'an unnamed run'}. "
                        'Tick runs, then paste.')
@@ -986,6 +990,9 @@ def _clipboard_bar(workflow_dir, runs: list, selected: list) -> None:
             fm.save_runs(workflow_dir, runs)
             _bump()
             st.rerun(scope='fragment')
+        with f.popover(f'✏️ Fill in ({len(selected)})', use_container_width=True, disabled=not selected,
+                       help='Vial position, injection volume or Xcalibur method for all ticked runs'):
+            _fill_panel(workflow_dir, runs, selected)
         if len(selected) == 2 and all(runs[i].get('method_file') for i in selected):
             ma, mb = (runs[i]['method_file'] for i in selected)
             if b.button('⇄ Compare their methods', use_container_width=True, key='ida-compare-runs',
@@ -995,7 +1002,8 @@ def _clipboard_bar(workflow_dir, runs: list, selected: list) -> None:
         if b.button(f'Paste into selection ({len(selected)})', use_container_width=True,
                     disabled=not clip or not selected, key='ida-paste'):
             for i in selected:
-                runs[i] = {'name': runs[i].get('name', ''), 'method_file': clip['method_file']}
+                runs[i] = {'name': runs[i].get('name', ''), 'method_file': clip['method_file'],
+                           **fs.xcalibur_fields(runs[i])}
             fm.save_runs(workflow_dir, runs)
             _bump()
             st.toast(f'Pasted the method into {len(selected)} run{"s" if len(selected) != 1 else ""}.')
@@ -1014,8 +1022,64 @@ def _rename(workflow_dir, index, wkey) -> None:
 def _set_method(workflow_dir, index, wkey) -> None:
     runs = fm.load_runs(workflow_dir)
     if index < len(runs) and st.session_state.get(wkey):
-        runs[index] = {'name': runs[index].get('name', ''), 'method_file': st.session_state[wkey]}
+        runs[index] = {'name': runs[index].get('name', ''), 'method_file': st.session_state[wkey],
+                       **fs.xcalibur_fields(runs[index])}
         fm.save_runs(workflow_dir, runs)
+
+
+def _set_field(workflow_dir, index, key, wkey) -> None:
+    """An Xcalibur field of a run, from its widget. The widget keeps its key and
+    shows what is saved, so Tab goes on to the next field."""
+    runs = fm.load_runs(workflow_dir)
+    if index >= len(runs):
+        return
+    try:
+        runs[index] = fs.with_field(runs[index], key, st.session_state[wkey])
+    except ValueError as e:
+        st.session_state['ida-field-error'] = str(e)  # a callback draws nothing
+    else:
+        fm.save_runs(workflow_dir, runs)
+    st.session_state[wkey] = runs[index].get(key) or ''
+
+
+def _fill_panel(workflow_dir, runs: list, selected: list) -> None:
+    """The Xcalibur fields of all ticked runs at once."""
+    values = {key: st.text_input(heading, key=f'ida-fill-{key}', placeholder='unchanged')
+              for key, (heading, _) in fs.XCALIBUR_FIELDS.items()}
+    values = {k: v for k, v in values.items() if v.strip()}
+    if st.button(f'Fill in {len(selected)} run{"s" if len(selected) != 1 else ""}', type='primary',
+                 use_container_width=True, key='ida-fill-go', disabled=not values):
+        try:
+            for i in selected:
+                for key, value in values.items():
+                    runs[i] = fs.with_field(runs[i], key, value)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        fm.save_runs(workflow_dir, runs)
+        _bump()
+        st.rerun(scope='fragment')
+
+
+def _randomize_panel(workflow_dir, runs: list, methods: list, favs: list) -> None:
+    """Shuffle the sample runs, with a wash after every few of them."""
+    washes = [r for r in runs if r.get('kind') == 'wash']
+    every = st.number_input('Wash after every … sample runs', min_value=0, max_value=99, value=3, step=1,
+                            key='ida-rand-every',
+                            help='None after the last run. Washes of the table are used first, missing ones '
+                                 'are added (`<date>_wash_1`, …), extra ones removed. 0 leaves the washes '
+                                 'of the table where they are.')
+    default = washes[0].get('method_file') if washes else fs.WASH_PRESET
+    pick = _method_pick('Wash method', methods, favs, 'ida-rand-method', default,
+                        disabled=not every) if methods else None
+    if st.button('🎲 Randomize', type='primary', use_container_width=True, key='ida-rand-go',
+                 disabled=bool(every) and not pick,
+                 help='A new random order of the sample runs each time. QC standards and blanks keep '
+                      'their places.'):
+        fm.save_runs(workflow_dir, fs.randomize(runs, int(every), pick))
+        _bump()
+        st.toast('The sample runs are in a new random order.', icon='🎲')
+        st.rerun(scope='fragment')
 
 
 def _sequence_now(raw_dir) -> dict:
@@ -1224,6 +1288,8 @@ def runs_table(workflow_dir, presets_dir, raw_dir: str, running: bool, footer=No
     @st.fragment(run_every=2 if running else None)
     def table():
         runs = fm.load_runs(workflow_dir)
+        if 'ida-field-error' in st.session_state:
+            st.toast(st.session_state.pop('ida-field-error'), icon='⚠️')
         methods, favs = _folder_methods(folder)
         status = flashida.read_status(workflow_dir) if running else {}
         if running and status:
@@ -1273,12 +1339,18 @@ def runs_table(workflow_dir, presets_dir, raw_dir: str, running: bool, footer=No
         selected = [i for i in range(len(runs)) if st.session_state.get(f'ida-sel-{i}-{v}')]
         if not running and runs:
             _clipboard_bar(workflow_dir, runs, selected)
-        # select, #, name, method, favorite, sequence, [status], remove
-        widths = [0.3, 0.35, 3.6, 4.1, 0.5, 1.2] + ([2.4] if running else []) + [0.5]
-        titles = ['', '', 'Raw file name', 'Method', '', 'Sequence'] + (['Status'] if running else []) + ['']
+        # select, #, name, method, favorite, vial, volume, Xcalibur method, sequence, [status], remove
+        widths = [0.3, 0.35, 3.2, 3.2, 0.5, 1.0, 1.0, 2.0, 1.2] + ([2.2] if running else []) + [0.5]
+        titles = (['', '', 'Raw file name', 'Method', '', 'Vial', 'Inj. vol.', 'Xcalibur method', 'Sequence']
+                  + (['Status'] if running else []) + [''])
         tips = {'Raw file name': 'The name of the raw file the instrument writes for this run, without .raw. '
                                  'FLASHIda starts for the run when this file appears in the raw file folder.',
                 'Method': 'The FLASHIda method (a .json file in the method folder) the run is acquired with.',
+                'Vial': 'Vial position in the autosampler, as Xcalibur writes it. For the Xcalibur sequence '
+                        '(Export sequence); FLASHIda does not read it.',
+                'Inj. vol.': 'Injection volume in µL, for the Xcalibur sequence.',
+                'Xcalibur method': 'The Xcalibur instrument method the run is acquired with (its path), for the '
+                                   'Xcalibur sequence. Left empty, the one under Export sequence is used.',
                 'Sequence': "The run's row in the newest Xcalibur sequence (.sld) of the raw file folder, "
                             'and beside it anything that keeps the run from being acquired as planned. '
                             'Hover a badge for details.'}
@@ -1332,18 +1404,25 @@ def runs_table(workflow_dir, presets_dir, raw_dir: str, running: bool, footer=No
                 ff.toggle_favorite(folder, current)
                 st.rerun(scope='fragment')
 
+            for col, (key, (heading, _)) in zip(c[5:8], fs.XCALIBUR_FIELDS.items()):
+                fkey = f'ida-{key}-{i}-{v}'
+                st.session_state.setdefault(fkey, run.get(key) or '')
+                col.text_input(heading, key=fkey, label_visibility='collapsed', disabled=running,
+                               placeholder='µL' if key == 'inj_vol' else None,
+                               on_change=_set_field, args=(workflow_dir, i, key, fkey))
+
             problem = fm.name_problem(run['name'], [r['name'] for r in runs[:i]])
             method = ff.run_method(run, folder)
-            c[5].html(_seq_badges(run, current, method, problem, sequence, planned, present,
+            c[8].html(_seq_badges(run, current, method, problem, sequence, planned, present,
                                   usable and current not in methods, folder))
             if running:
                 state = (status.get('runs') or {}).get(run['name'], {})
                 if state.get('state') == 'running':
                     minutes = int((time.time() - state.get('since', time.time())) // 60)
                     d = ff.duration(method)
-                    c[6].markdown(f'🟢 FLASHIda running · {minutes}' + (f' of {d:g} min' if d is not None else ' min'))
+                    c[9].markdown(f'🟢 FLASHIda running · {minutes}' + (f' of {d:g} min' if d is not None else ' min'))
                 else:
-                    c[6].markdown(_STATE.get(state.get('state'), '⏳ Waiting for its raw file'))
+                    c[9].markdown(_STATE.get(state.get('state'), '⏳ Waiting for its raw file'))
             if c[-1].button('🗑️', key=f'ida-del-{i}', disabled=running, help='Remove this run'):
                 del runs[i]
                 fm.save_runs(workflow_dir, runs)
@@ -1356,7 +1435,8 @@ def runs_table(workflow_dir, presets_dir, raw_dir: str, running: bool, footer=No
             st.markdown(_duration_line(runs, folder, running, status))
 
         if not running:
-            a, b, c3, d, e, g = st.columns([1.1, 2.0, 1.8, 1.4, 1.4, 1.9])
+            a, b, c3, d = st.columns(4)
+            r1, r2, e, g = st.columns(4)
             if a.button('➕ Add run', use_container_width=True):
                 runs.append({'name': '', 'method_file': _default_method(methods, favs, runs)})
                 fm.save_runs(workflow_dir, runs)
@@ -1391,6 +1471,26 @@ def runs_table(workflow_dir, presets_dir, raw_dir: str, running: bool, footer=No
                              'file names of an Xcalibur sequence (.sld, or .csv exported from Xcalibur).'):
                 st.session_state[DIALOG_KEY] = 'import'
                 st.rerun()
+            with r1.popover('🎲 Randomize', use_container_width=True, disabled=len(runs) < 2):
+                _randomize_panel(workflow_dir, runs, methods, favs)
+            cleared = st.session_state.get('ida-cleared')
+            if runs:
+                st.session_state.pop('ida-cleared', None)
+                if r2.button('🧹 Clear sequence', use_container_width=True, key='ida-clear',
+                             help='Removes every run from the table. The method files stay. It can be '
+                                  'undone until new runs are added.'):
+                    st.session_state['ida-cleared'] = runs
+                    fm.save_runs(workflow_dir, [])
+                    _bump()
+                    st.rerun(scope='fragment')
+            elif cleared:
+                if r2.button(f'↩️ Undo clear ({len(cleared)})', use_container_width=True, key='ida-unclear',
+                             help='Puts the runs back that Clear sequence removed.'):
+                    fm.save_runs(workflow_dir, cleared)
+                    _bump()
+                    st.rerun(scope='fragment')
+            else:
+                r2.button('🧹 Clear sequence', use_container_width=True, key='ida-clear', disabled=True)
             with e.popover('⬇️ Export sequence', use_container_width=True, disabled=not runs):
                 st.download_button('FLASHApp sequence (.json)', fs.export_runs(runs, folder),
                                    use_container_width=True, file_name=f'flashida-runs-{fs.today()}.json',
@@ -1398,22 +1498,24 @@ def runs_table(workflow_dir, presets_dir, raw_dir: str, running: bool, footer=No
                                    help='Every run with its method. Import it again here with **Import '
                                         'sequence**; methods the method folder lacks are saved there.')
                 st.markdown('**For Xcalibur**')
-                inst = st.text_input('Instrument method', key='ida-xcal-meth',
+                inst = st.text_input('Xcalibur method for runs without one', key='ida-xcal-meth',
                                      placeholder=r'C:\Xcalibur\methods\TopDown',
-                                     help='The Xcalibur instrument method every sample runs with, as Xcalibur '
-                                          'writes it. Left empty, pick it in Xcalibur after the import.')
+                                     help='The Xcalibur instrument method of the runs whose Xcalibur method is '
+                                          'empty in the table, as Xcalibur writes it. Left empty, pick it in '
+                                          'Xcalibur after the import.')
                 st.download_button('Xcalibur sequence (.csv)',
                                    fs.export_xcalibur_csv(runs, raw_dir or '', inst.strip()),
                                    use_container_width=True, file_name=f'flashida-sequence-{fs.today()}.csv',
                                    mime='text/csv', key=f'ida-export-xcal-{v}',
                                    help='One sample per run, its raw file name as File Name, the raw file '
-                                        'folder as Path. Import it in Xcalibur (Sequence Setup: File > Import); '
+                                        'folder as Path, and its vial position, injection volume and Xcalibur '
+                                        'method. Import it in Xcalibur (Sequence Setup: File > Import); '
                                         'Import sequence here reads it too.')
                 st.divider()
                 st.download_button('Table (.csv)', fs.export_csv(runs), use_container_width=True,
                                    file_name=f'flashida-runs-{fs.today()}.csv', mime='text/csv',
                                    key=f'ida-export-csv-{v}',
-                                   help='Row, raw file name and method of every run, e.g. for Excel. '
+                                   help='Every run with its columns of this table, e.g. for Excel. '
                                         'Import sequence reads it back with the methods.')
             if g.button('📝 New or edit method', use_container_width=True, disabled=not usable,
                         help='Opens the Method editor: make a new method from any method in the folder, '
