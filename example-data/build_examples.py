@@ -103,8 +103,10 @@ EXAMPLES = [
     },
     {
         'files': ['Native-identified_GapA_HCD.mzML'],
-        # The Native preset (presets.json): -native, internal fragments
-        'params': {'identify': True, 'quantification': 'none', **sample_preset('Native')},
+        # The Native preset (presets.json): -native, internal fragments, and
+        # the oligomeric state of the isolated ion (a GapA tetramer)
+        'params': {'identify': True, 'quantification': 'none', 'oligomer': True,
+                   **sample_preset('Native')},
         'runs': [('example_native_identified', 'Example: native, identified (GapA)')],
     },
     {

@@ -1783,6 +1783,24 @@ def _grid_lock() -> threading.Lock:
         return _GRID_LOCKS.setdefault(key, threading.Lock())
 
 
+# Components left out of a run that has nothing for them, by the result they
+# draw: the MS1 spectrum of the native ions exists only for a run given an MS1
+# file, and would otherwise fill a whole row with a note
+DRAWN_ONLY_WITH = {'native_ms1': 'stoichiometry_ms1'}
+
+
+def shown_rows(rows, file_manager, dataset_id):
+    """``rows`` without the components whose result the run lacks
+    (``DRAWN_ONLY_WITH``); rows left empty go. A layout of nothing else stays."""
+    missing = {name for name, result in DRAWN_ONLY_WITH.items()
+               if not file_manager.result_exists(dataset_id, result)}
+    if not missing:
+        return rows
+    kept = [[name for name in row if name not in missing] for row in rows]
+    kept = [row for row in kept if row]
+    return kept or rows
+
+
 def render_grid(
     selected_data, layout_info_per_exp, file_manager, tool, identifier,
     grid_key='flash_viewer_grid', on_missing=None, on_inspect=None,
@@ -1792,6 +1810,7 @@ def render_grid(
     ``on_inspect(dataset_id, scan_idx, proteoform_index)``: the inspect button
     of each row of the spectrum tables (``inspect_scan.TABLES``); returns True to
     rerun."""
+    layout_info_per_exp = shown_rows(layout_info_per_exp, file_manager, selected_data)
     with _grid_lock():
         state_manager = _state_manager(tool, identifier, selected_data)
         # A click updates every view of the grid in one rerun, not one per view

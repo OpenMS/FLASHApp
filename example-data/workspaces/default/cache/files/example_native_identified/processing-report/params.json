@@ -1,6 +1,7 @@
 {
     "identify": true,
     "quantification": "none",
+    "oligomer": true,
     "FLASHTnT": {
         "native": true
     },
@@ -9,7 +10,7 @@
     },
     "few_proteins": true,
     "mzML-files": [
-        "/repo/example-data/workspaces/default/flashtnt/input-files/mzML-files/Native-identified_GapA_HCD.mzML"
+        "/home/user/FLASHApp/example-data/workspaces/default/flashtnt/input-files/mzML-files/Native-identified_GapA_HCD.mzML"
     ],
     "_flag_params": {
         "FLASHDeconv": [
@@ -34,5 +35,5 @@
             "algorithm:report_decoy_envelopes"
         ]
     },
-    "fasta-file": "/repo/example-data/workspaces/default/flashtnt/input-files/fasta-file/example_database.fasta"
+    "fasta-file": "/home/user/FLASHApp/example-data/workspaces/default/flashtnt/input-files/fasta-file/example_database.fasta"
 }
