@@ -46,5 +46,15 @@ if __name__ == '__main__':
             st.Page(Path("content", "FLASHIda", "FLASHIdaViewer.py"), title="Viewer", icon="👀"),
         ]
 
+    # Analyses an AI assistant ran in this workspace (developer mode, docs/ai_assistant.md)
+    agent = st.session_state.settings.get("agent_access", {}).get("enabled")
+    if agent:
+        pages["🧰 Other tools"].append(
+            st.Page(Path("content", "assistant_analyses.py"), title="Assistant analyses", icon="🤖"))
+
     pg = st.navigation(pages, expanded=True)
+    if agent:
+        from src.agent_access.ui import enabled as agent_enabled
+        if not agent_enabled():
+            st.html('<style>[data-testid="stSidebarNav"] li:has(a[href$="/assistant_analyses"]){display: none;}</style>')
     pg.run()

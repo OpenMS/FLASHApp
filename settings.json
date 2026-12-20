@@ -62,7 +62,27 @@
         "max_file_gb": 50,
         "max_workspace_gb": 200,
         "chunk_mb": 32,
-        "workflows": {"flashtnt": "src.Workflow:TopDownWorkflow"}
+        "workflows": {
+            "flashtnt": "src.Workflow:TopDownWorkflow"
+        }
+    },
+    "agent_access": {
+        "enabled": true,
+        "developer_only": true,
+        "token_ttl_hours": 24,
+        "calls_per_minute": 120,
+        "max_upload_mb": 64,
+        "max_import_gb": 20,
+        "public_url": "",
+        "workflows": {
+            "flashtnt": {
+                "class": "src.Workflow:TopDownWorkflow",
+                "description": "Deconvolves top-down runs with FLASHDeconv and, with a protein database, identifies proteoforms with FLASHTnT; optionally compares runs (label-free or isobaric).",
+                "configure_page": "content/TopDown/TopDownConfigure.py",
+                "run_page": "content/TopDown/TopDownRun.py",
+                "results_page": "content/TopDown/TopDownViewer.py"
+            }
+        }
     },
     "max_threads": {
         "local": "auto",
