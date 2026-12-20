@@ -1,0 +1,5 @@
+# Until the next openms-insight release: a build of openms-insight with the
+# right-click annotation menu (t0mdavid-m/OpenMS-Insight#196), installed over
+# the version the template pins. Remove this file and wheels/ once the template
+# pins a release that holds it; a FLASHApp release must not ship it.
+https://raw.githubusercontent.com/OpenMS/FLASHApp/claude/project-thread-rild83/wheels/openms_insight-0.7.16.dev1-py3-none-any.whl
