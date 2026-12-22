@@ -96,7 +96,7 @@ The bar below this row switches between views. **Deconvolution**, **Native** and
 | Run | What you see first |
 |---|---|
 | Deconvolved only (**Deconvolution**) | The masses over retention time (heatmap), the spectra with their masses, the raw and deconvolved spectrum and a 3D signal-to-noise view. |
-| Identified, native or purified proteins (**Native**) | The identified proteins, the sequence with its fragments and modifications, the 3D structure, and the sequence tags behind each identification. |
+| Identified, native or purified proteins (**Native**) | The MS1 spectrum with the complexes it holds (when the run has MS1 spectra), the oligomeric state of the isolated ion beside the 3D structure, the sequence with its fragments and modifications, the spectra, the sequence tags behind each identification and the identified proteins. |
 | Identified, lysate (**Lysate**) | Proteins, their proteoforms and the spectra matching each (PrSMs) side by side, the proteoform map over retention time and mass, the sequence view, fragment errors, quality control of the identifications and the GO enrichment of the proteins you select. |
 | Labelled with TMT or iTRAQ | The view of its kind as above, with the **reporter ions** of every spectrum and of the selected spectrum, right below the table that selects the spectrum. |
 
@@ -110,10 +110,14 @@ Search the list in the view editor (**+** or **✏️**) by name, or expand its 
 
 - **Heatmaps**: *MS1 raw heatmap* (m/z over retention time) and *MS1 deconvolved heatmap* (mass over retention time).
 - **Tables**: *Scan table* (every spectrum), *Mass table* (the masses of the selected spectrum), *Protein table* (identified proteins, with a **Characterization** badge: *Characterized* when both ends are known, every modification is placed on one residue and at least 25% of the bonds are covered by fragments; *Ambiguous* below 10%; *Partial* in between), *Proteoforms*, *PrSMs*, *Tag table*.
-- **Spectra & plots**: *Raw spectrum*, *Deconvolved spectrum*, *Isotope envelope fit* (observed against expected isotope pattern: a shifted top points to a wrong monoisotopic mass), *Precursor XIC by charge*, *3D S/N plot*, *Run QC*.
-- **Sequence**: *Sequence view* (fragments and modifications on the sequence, internal fragments as a purple strip), *Structure view (3D)* (the AlphaFold model, or a structure you upload, with the cleavage sites), *Internal fragment map*, *Fragment mass errors*.
+- **Spectra & plots**: *Raw spectrum*, *Deconvolved spectrum*, *Isotope envelope fit* (observed against expected isotope pattern: a shifted top points to a wrong monoisotopic mass), *Precursor XIC by charge*, *3D S/N plot*, *Run QC*, and for native runs *Oligomeric state* (how many copies of each protein the isolated ion holds, with the PDB structures of exactly that complex; see below) and *MS1 spectrum* (the complexes found in MS1, labelled with their mass and charge).
+- **Sequence**: *Sequence view* (fragments and modifications on the sequence, internal fragments as a purple strip), *Structure view (3D)* (the AlphaFold model, an experimental structure from the PDB picked in its **Structure** list, or a structure you upload, with the cleavage sites), *Internal fragment map*, *Fragment mass errors*.
 - **Quantification**: *Reporter ions per spectrum (TMT, iTRAQ)* and *Reporter ions of the selected spectrum*.
 - **Functional analysis**: *GO enrichment of the selected proteins* (see below).
+
+### Oligomeric state of native ions
+
+For a native run, the *Oligomeric state* component says which complex the isolated ion most likely is, for example *2 GAPA_ECOLI at 13+*. Each row is one candidate: its copies as coloured dots, its charge, where it sits in the isolation window (an arrow marks an adduct that explains the gap; **▾** lists the other fits), its charge states in the MS1 spectrum and how likely it is a coincidence. A second tab lists larger complexes seen in MS1. Click a PDB entry in a row to show that structure in the *Structure view (3D)*, coloured by the fragments of each protein; **⚙ Adducts** sets which adducts are tried. Structures and ligand masses are fetched in the background, so the other components stay usable while a bar shows the download.
 
 ### GO enrichment of selected proteins
 
