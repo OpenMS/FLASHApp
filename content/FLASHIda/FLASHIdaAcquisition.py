@@ -62,6 +62,11 @@ if mode == SEQUENCE:
                'the method picked from the method folder.')
 
 
+def start_sequence() -> None:
+    flashida.prepare_start(wf.workflow_dir)
+    wf.start_workflow()
+
+
 def start_bar() -> None:
     """Run analysis, or Stop while running. Drawn in the fragment of the runs
     table, so its checks follow every edit of the table without a page reload."""
@@ -117,7 +122,7 @@ def start_bar() -> None:
                 y, n, _ = st.columns([2.2, 1.2, 3.6])
                 if y.button('⚡ Yes, ETD is set up: start', type='primary', use_container_width=True):
                     st.session_state.pop('ida-confirm-etd', None)
-                    wf.start_workflow()
+                    start_sequence()
                     st.rerun()
                 if n.button('Cancel', use_container_width=True):
                     st.session_state.pop('ida-confirm-etd', None)
@@ -131,7 +136,7 @@ def start_bar() -> None:
                     st.session_state['ida-confirm-etd'] = True
                     st.rerun(scope='fragment')
                 else:
-                    wf.start_workflow()
+                    start_sequence()
                     st.rerun()
             else:
                 # A question left open while the table changed is not asked again by itself
@@ -208,7 +213,7 @@ def single_run_panel() -> None:
                    f"({', '.join(etd)}), which FLASHIda cannot switch on itself.", icon='⚡')
 
     def start() -> None:
-        flashida.write_single_run(wf.workflow_dir, raw, method)
+        flashida.prepare_start(wf.workflow_dir, {'raw': raw, 'method_file': method})
         wf.start_workflow()
         st.rerun()
 

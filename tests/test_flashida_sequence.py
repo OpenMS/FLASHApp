@@ -53,9 +53,10 @@ def test_xcalibur_csv_export_and_import():
     lines = text.splitlines()
     assert lines[0] == 'Bracket Type=4,' and lines[1].split(',') == fs.XCALIBUR_COLUMNS
     assert lines[2].startswith(r'Unknown,A_R1,,C:\Data,C:\Xcalibur\methods\TD,')
-    # read back: the names, without methods (Xcalibur knows none of ours)
-    assert fs.csv_runs(text.encode('utf-8')) == ([{'name': 'A_R1', 'method_file': None},
-                                                  {'name': 'B_R1', 'method_file': None}], False)
+    # read back: the names and the Xcalibur method, without methods of ours (Xcalibur knows none)
+    inst = r'C:\Xcalibur\methods\TD'
+    assert fs.csv_runs(text.encode('utf-8')) == ([{'name': 'A_R1', 'method_file': None, 'xcal_method': inst},
+                                                  {'name': 'B_R1', 'method_file': None, 'xcal_method': inst}], False)
 
 
 def test_the_table_csv_is_read_back_with_its_methods():
@@ -185,3 +186,34 @@ def test_insert_kind_is_the_stored_kind_not_the_method():
     # a sample run with the wash method stays a sample run
     assert fs.insert_kind({'name': '20261113_Ecoli_R3', 'method_file': 'Wash'}, methods) is None
     assert fs.insert_kind({'name': '20261113_wash_1', 'method_file': 'Other'}, methods) is None
+
+
+def test_xcalibur_fields_go_through_every_export_and_import():
+    run = {'name': 'A', 'method_file': 'M', 'vial': '1:A,1', 'inj_vol': '2.5', 'xcal_method': r'C:\m\TD'}
+    runs = [run, {'name': 'B', 'method_file': 'M'}]
+    assert fs.csv_runs(fs.export_csv(runs)) == (runs, True)
+    assert fs.parse_runs(fs.export_runs(runs)) == runs
+    back, methods = fs.csv_runs(fs.export_xcalibur_csv(runs, 'D:/raw', 'C:/all'))
+    assert not methods
+    assert back == [dict(run, method_file=None), {'name': 'B', 'method_file': None, 'xcal_method': 'C:/all'}]
+
+
+def test_injection_volume_is_a_number():
+    assert fs.with_field({'name': 'A'}, 'inj_vol', ' 2,5 ') == {'name': 'A', 'inj_vol': '2.5'}
+    assert fs.with_field({'name': 'A', 'inj_vol': '2.5'}, 'inj_vol', '') == {'name': 'A'}
+    with pytest.raises(ValueError):
+        fs.with_field({'name': 'A'}, 'inj_vol', 'abc')
+
+
+def test_randomize_shuffles_the_samples_with_a_wash_every_few():
+    runs = [{'name': f'R{i}', 'method_file': 'M', 'vial': f'RA{i}'} for i in range(1, 8)]
+    runs.insert(1, {'name': 'old_wash_1', 'method_file': 'Wash', 'kind': 'wash', 'vial': 'W'})
+    out = fs.randomize(runs, 3, 'Wash', seed=1)
+    assert [r.get('kind') for r in out] == [None] * 3 + ['wash'] + [None] * 3 + ['wash', None]
+    samples = [r for r in out if not r.get('kind')]
+    assert samples != [r for r in runs if not r.get('kind')]
+    assert sorted(samples, key=lambda r: r['name']) == [r for r in runs if not r.get('kind')]
+    washes = [r for r in out if r.get('kind')]
+    assert washes[0]['name'] == 'old_wash_1' and [w['vial'] for w in washes] == ['W', 'W']
+    # 0: the washes stay where they are
+    assert fs.randomize(runs, 0, seed=1)[1] == runs[1]

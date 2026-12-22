@@ -93,7 +93,7 @@ def test_demo_workspace(tmp_path):
         assert frame['precursor_mz'].is_not_null().all()
         # The native spectra carry an isolation m/z but no precursor charge;
         # the lysate's data-dependent spectra do
-        if dataset_id == 'example_native_identified':
+        if dataset_id == 'example_native_identified' or dataset_id.startswith('example_oligomer_'):
             assert frame['precursor_charge'].is_null().all()
         else:
             assert frame['precursor_charge'].is_not_null().any()
