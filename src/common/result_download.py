@@ -14,6 +14,7 @@ import streamlit as st
 
 from src.common.common import export_files, export_folder_input
 from src.workflow.linked_folders import own_folder
+from streamlit.errors import StreamlitAPIException
 
 DOWNLOAD_PAGE = 'content/TopDown/TopDownDownload.py'
 
@@ -183,7 +184,7 @@ def _run_dialog_body(file_manager, dataset_id):
     run_button(file_manager, dataset_id, 'viewer_dialog', export_dir)
     try:
         st.page_link(DOWNLOAD_PAGE, label=f'All runs on the {verb()} page', icon=':material/folder_zip:')
-    except KeyError:
+    except (KeyError, StreamlitAPIException):
         # A page loaded on its own (AppTest.from_file) has no navigation to link into
         pass
 

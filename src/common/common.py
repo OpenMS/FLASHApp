@@ -804,7 +804,7 @@ def page_setup(page: str = "", captcha: bool = True) -> dict[str, Any]:
         page_title=st.session_state.settings["app-name"],
         page_icon="assets/flashapp-icon-small-light.svg",
         layout="wide",
-        initial_sidebar_state="auto",
+        initial_sidebar_state=300,  # the width before Streamlit 1.68
         menu_items=None,
     )
 
@@ -843,8 +843,9 @@ def page_setup(page: str = "", captcha: bool = True) -> dict[str, Any]:
     ):
         st.session_state.tracking_consent = None
     else:
+        consent = dict(st.session_state.tracking_consent)
         if (st.session_state.settings["analytics"]["google-analytics"]["enabled"]) and (
-            st.session_state.tracking_consent["google-analytics"] == True
+            consent.get("google-analytics") == True
         ):
             html(
                 """
@@ -862,7 +863,7 @@ def page_setup(page: str = "", captcha: bool = True) -> dict[str, Any]:
                 height=1,
             )
         if (st.session_state.settings["analytics"]["piwik-pro"]["enabled"]) and (
-            st.session_state.tracking_consent["piwik-pro"] == True
+            consent.get("piwik-pro") == True
         ):
             html(
                 """
@@ -885,7 +886,7 @@ def page_setup(page: str = "", captcha: bool = True) -> dict[str, Any]:
                 height=1,
             )
         if (st.session_state.settings["analytics"]["matomo"]["enabled"]) and (
-            st.session_state.tracking_consent["matomo"] == True
+            consent.get("matomo") == True
         ):
             html(
                 """

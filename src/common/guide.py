@@ -7,6 +7,7 @@ also takes the files), Run analysis, Explore results.
 """
 
 import streamlit as st
+from streamlit.errors import StreamlitAPIException
 
 # Page paths per workflow, so links survive a page being renamed in one place only
 PAGES = {
@@ -26,7 +27,7 @@ def page_link(tool, key, label=None):
         default_label, icon = 'Export results', '📤'
     try:
         st.page_link(path, label=label or default_label, icon=icon)
-    except KeyError:
+    except (KeyError, StreamlitAPIException):
         # A page loaded on its own (AppTest.from_file) has no navigation to link into
         st.markdown(f'{icon} {label or default_label}')
 
