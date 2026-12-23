@@ -249,7 +249,7 @@ class Session:
                        timeout=float(arg.get("timeout", 4 * 3600)), every=10)
             d.screenshot(f"Imported {arg['accession']}")
             self._close_dialog()
-            self._select_imported(arg["accession"])
+            self._select_imported(arg["accession"], arg.get("files", "*"))
             return
         field = dialog.get_by_role("textbox").first
         d.timed(f"Look up {arg['accession']}", lambda: (
@@ -265,16 +265,28 @@ class Session:
                    timeout=float(arg.get("timeout", 4 * 3600)), every=10)
         d.screenshot(f"Imported {arg['accession']}")
         self._close_dialog()
-        self._select_imported(arg["accession"])
+        self._select_imported(arg["accession"], arg.get("files", "*"))
 
-    def _select_imported(self, accession: str):
-        """Pick the imported runs: the folder the import put them in."""
+    def _select_imported(self, accession: str, pattern="*"):
+        """Pick the scenario's runs: the folder the import put them in, without
+        the files of that dataset another scenario of this workspace needs."""
         page = self.d.page
         page.wait_for_timeout(1500)
-        if "Select the MS data to analyse" not in self.text():
-            return
-        pill = page.get_by_role("button", name=re.compile(rf"{re.escape(accession)}\b")).first
-        self.d.timed(f"Folder {accession}", lambda: pill.click())
+        box = page.locator('[data-testid="stMultiSelect"]').filter(has_text="MS data").first
+        tags = box.locator('[data-baseweb="tag"]')
+        names = [t.inner_text().strip() for t in tags.all()]
+        if not names or any(not matches(n, pattern) for n in names) or \
+                "Select the MS data to analyse" in self.text():
+            pill = page.get_by_role("button", name=re.compile(rf"{re.escape(accession)}\b")).first
+            self.d.timed(f"Folder {accession}", lambda: pill.click())
+        for _ in range(500):
+            page.wait_for_timeout(800)
+            other = [t for t in tags.all() if not matches(t.inner_text().strip(), pattern)]
+            if not other:
+                break
+            other[0].locator('span[role="presentation"], svg').last.click()
+        if not tags.count():
+            raise ValueError(f"no imported file of {accession} matches {pattern}")
 
     def _close_dialog(self):
         """Close the Browse dialog, which stays open after an import."""
