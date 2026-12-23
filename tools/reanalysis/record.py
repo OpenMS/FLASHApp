@@ -255,9 +255,13 @@ class Session:
 
     def _choose_files(self, dialog, pattern, limit):
         """Untick the rows of the file table that are not wanted."""
-        frame = next(f for f in self.d.page.frames
-                     if f.locator(".tabulator-row").count() and "File" in
-                     f.evaluate("() => document.body.innerText"))
+        found = []
+        self.d.wait_for("File list", lambda: found.extend(
+            f for f in self.d.page.frames if self._file_table(f)) or found,
+            timeout=600, every=2)
+        if not found:
+            raise TimeoutError("the dataset's file list did not appear")
+        frame = found[0]
         rows = frame.locator(".tabulator-row")
         kept = 0
         for i in range(rows.count()):
@@ -268,6 +272,15 @@ class Session:
             if box.count() and box.is_checked() != want:
                 box.click()
             kept += want
+
+    @staticmethod
+    def _file_table(frame) -> bool:
+        """Whether a frame holds the file table of a looked-up dataset."""
+        try:
+            return bool(frame.locator(".tabulator-row").count()) and "File" in \
+                frame.evaluate("() => document.body.innerText")
+        except Exception:
+            return False
 
     def do_run(self, arg):
         arg = arg or {}
