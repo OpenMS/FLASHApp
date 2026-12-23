@@ -339,7 +339,9 @@ class Session:
         page, d = self.d.page, self.d
         if arg.get("name"):
             page.get_by_placeholder(re.compile("name", re.I)).first.fill(arg["name"])
-        d.button("Run analysis", exact=True)
+        # The button's name starts with its icon's text (play_arrow).
+        d.timed("Run analysis", lambda: page.get_by_role(
+            "button", name=re.compile(r"Run analysis$")).first.click())
         d.wait_for(f"Run {arg.get('name', '')}".strip(), self._run_done,
                    timeout=float(arg.get("timeout", 6 * 3600)), every=15)
         d.screenshot("Run finished")
