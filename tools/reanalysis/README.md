@@ -19,7 +19,7 @@ They serve two purposes:
 | `record.py <scenario>` | Plays one scenario. Writes `frames/` (screencast), `events.json`, `latency.json` and `shots/` to `<out>/<scenario>/`. |
 | `cut.py <folder>` | Writes `summary.mp4`, with clicks at real speed and long waits fast-forwarded. |
 | `report.py <out>` | Prints median and p95 per action against the budgets. `--strict` exits 1 when an action is over budget. |
-| `run_all.py` | Records the selected scenarios in parallel, one workspace each, then cuts the videos and writes `report.md` and `report.json`. |
+| `run_all.py` | Records the selected scenarios in parallel, one workspace each, then cuts the videos and writes the latency report (Markdown and JSON) into the output folder. |
 
 `cut.py` builds the summary video like this:
 
