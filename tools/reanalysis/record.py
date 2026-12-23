@@ -239,6 +239,18 @@ class Session:
             self.do_browse("MS data")
         d.timed("Tab: Import from PRIDE",
                 lambda: dialog.get_by_role("tab", name=re.compile("PRIDE")).click())
+        # The workspace is the scenario's own: an import it already ran (or is
+        # running) is this dataset's, so a re-recording does not download again.
+        page.wait_for_timeout(3000)
+        shown = dialog.inner_text()
+        if "Cancel import" in shown or "Import finished:" in shown:
+            d.wait_for(f"Import {arg['accession']}",
+                       lambda: "Import finished:" in dialog.inner_text(),
+                       timeout=float(arg.get("timeout", 4 * 3600)), every=10)
+            d.screenshot(f"Imported {arg['accession']}")
+            self._close_dialog()
+            self._select_imported(arg["accession"], arg.get("files", "*"))
+            return
         field = dialog.get_by_role("textbox").first
         d.timed(f"Look up {arg['accession']}", lambda: (
             field.fill(arg["accession"]),
@@ -252,29 +264,96 @@ class Session:
                    lambda: re.search(r"\d+ file\(s\) imported", self.text()) is not None,
                    timeout=float(arg.get("timeout", 4 * 3600)), every=10)
         d.screenshot(f"Imported {arg['accession']}")
+        self._close_dialog()
+        self._select_imported(arg["accession"], arg.get("files", "*"))
+
+    def _select_imported(self, accession: str, pattern="*"):
+        """Pick the scenario's runs: the folder the import put them in, without
+        the files of that dataset another scenario of this workspace needs."""
+        page = self.d.page
+        page.wait_for_timeout(1500)
+        box = page.locator('[data-testid="stMultiSelect"]').filter(has_text="MS data").first
+        tags = box.locator('[data-baseweb="tag"]')
+        names = [t.inner_text().strip() for t in tags.all()]
+        if not names or any(not matches(n, pattern) for n in names) or \
+                "Select the MS data to analyse" in self.text():
+            pill = page.get_by_role("button", name=re.compile(rf"{re.escape(accession)}\b")).first
+            self.d.timed(f"Folder {accession}", lambda: pill.click())
+        for _ in range(500):
+            page.wait_for_timeout(800)
+            other = [t for t in tags.all() if not matches(t.inner_text().strip(), pattern)]
+            if not other:
+                break
+            other[0].locator('span[role="presentation"], svg').last.click()
+        if not tags.count():
+            raise ValueError(f"no imported file of {accession} matches {pattern}")
+
+    def _close_dialog(self):
+        """Close the Browse dialog, which stays open after an import."""
+        page = self.d.page
+        dialog = page.get_by_role("dialog").first
+        if not dialog.is_visible():
+            return
+        page.keyboard.press("Escape")
+        try:
+            dialog.wait_for(state="hidden", timeout=5000)
+        except Exception:
+            dialog.get_by_role("button", name="Close").first.click()
+            dialog.wait_for(state="hidden", timeout=10000)
 
     def _choose_files(self, dialog, pattern, limit):
         """Untick the rows of the file table that are not wanted."""
-        frame = next(f for f in self.d.page.frames
-                     if f.locator(".tabulator-row").count() and "File" in
-                     f.evaluate("() => document.body.innerText"))
-        rows = frame.locator(".tabulator-row")
-        kept = 0
-        for i in range(rows.count()):
-            row = rows.nth(i)
-            name = row.locator(".tabulator-cell").nth(1).inner_text().strip()
-            want = matches(name, pattern) and (limit is None or kept < int(limit))
-            box = row.locator("input[type=checkbox]")
-            if box.count() and box.is_checked() != want:
-                box.click()
-            kept += want
+        found = []
+        self.d.wait_for("File list", lambda: found.extend(
+            f for f in self.d.page.frames if self._file_table(f)) or found,
+            timeout=600, every=2)
+        if not found:
+            raise TimeoutError("the dataset's file list did not appear")
+        frame = found[0]
+        # The table draws only the rows in view, so walk it by scrolling.
+        holder = frame.locator(".tabulator-tableholder").first
+        seen, kept = set(), 0
+        for _ in range(1000):
+            rows = frame.locator(".tabulator-row")
+            fresh = False
+            for i in range(rows.count()):
+                row = rows.nth(i)
+                name = row.locator(".tabulator-cell").nth(1).inner_text().strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                fresh = True
+                want = matches(name, pattern) and (limit is None or kept < int(limit))
+                box = row.locator("input[type=checkbox]")
+                if box.count() and box.is_checked() != want:
+                    box.click()
+                kept += want
+            at_end = holder.evaluate(
+                "h => h.scrollTop + h.clientHeight >= h.scrollHeight - 2")
+            if at_end and not fresh:
+                break
+            holder.evaluate("h => { h.scrollTop += h.clientHeight * 0.8; }")
+            frame.wait_for_timeout(300)
+        if not kept:
+            raise ValueError(f"no file of the dataset matches {pattern!r}")
+
+    @staticmethod
+    def _file_table(frame) -> bool:
+        """Whether a frame holds the file table of a looked-up dataset."""
+        try:
+            return bool(frame.locator(".tabulator-row").count()) and "File" in \
+                frame.evaluate("() => document.body.innerText")
+        except Exception:
+            return False
 
     def do_run(self, arg):
         arg = arg or {}
         page, d = self.d.page, self.d
         if arg.get("name"):
             page.get_by_placeholder(re.compile("name", re.I)).first.fill(arg["name"])
-        d.button("Run analysis", exact=True)
+        # The button's name starts with its icon's text (play_arrow).
+        d.timed("Run analysis", lambda: page.get_by_role(
+            "button", name=re.compile(r"Run analysis$")).first.click())
         d.wait_for(f"Run {arg.get('name', '')}".strip(), self._run_done,
                    timeout=float(arg.get("timeout", 6 * 3600)), every=15)
         d.screenshot("Run finished")
