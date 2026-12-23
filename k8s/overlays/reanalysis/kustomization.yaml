@@ -1,0 +1,134 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# A second FLASHApp site beside the live one, for reanalysing published
+# top-down datasets from PRIDE and for the recurring stress test of the Viewer
+# (tools/reanalysis/). Its own name prefix, hosts, Redis and workspace storage,
+# so the live site is untouched. It runs without the captcha
+# (CAPTCHA_ENABLED=false), runs many workers so the datasets are processed in
+# parallel, and keeps its workspaces (the nightly cleanup is suspended): a
+# reanalysis is opened again weeks later to record or compare it.
+#
+# Its Application in openms-cluster-config prunes everything here, the
+# workspace claim included (the Prune=false of k8s/base is removed below).
+# Take it down by emptying `resources` and `components` below (Argo CD then
+# prunes every object) and removing its Application from
+# openms-cluster-config.
+
+resources:
+  - ../../base
+
+components:
+  - ../../components/memory-tier-high
+  - ../../components/storage-s3
+
+namePrefix: flashapp-reanalysis-
+
+commonLabels:
+  app: flashapp-reanalysis
+
+images:
+  - name: openms-streamlit
+    newName: ghcr.io/openms/flashapp
+    # The default branch's build, so a fix found in a reanalysis is tested on
+    # the next round without a release. Pulled again whenever the build
+    # annotation below changes.
+    newTag: develop-full
+
+patches:
+  - target:
+      kind: IngressRoute
+      name: streamlit-traefik
+    patch: |
+      - op: replace
+        path: /spec/routes/0/match
+        value: (Host(`flashapp-reanalysis.webapps.openms.de`) || Host(`flashapp-reanalysis.webapps.openms.org`)) && PathPrefix(`/`)
+      - op: replace
+        path: /spec/routes/0/services/0/name
+        value: flashapp-reanalysis-streamlit
+      - op: replace
+        path: /spec/routes/1/match
+        value: (Host(`flashapp-reanalysis.webapps.openms.de`) || Host(`flashapp-reanalysis.webapps.openms.org`)) && PathPrefix(`/sync`)
+      - op: replace
+        path: /spec/routes/1/services/0/name
+        value: flashapp-reanalysis-sync
+  # Room for the raw files of about a dozen studies and their results;
+  # removable with the site (no Prune=false).
+  - target:
+      kind: PersistentVolumeClaim
+      name: workspaces-manila-pvc
+    patch: |
+      - op: replace
+        path: /spec/resources/requests/storage
+        value: 3T
+      - op: remove
+        path: /metadata/annotations
+  # Workspaces stay until the site is taken down.
+  - target:
+      kind: CronJob
+      name: workspace-cleanup
+    patch: |
+      - op: add
+        path: /spec/suspend
+        value: true
+  - target:
+      kind: Deployment
+      name: streamlit
+    patch: |
+      # Several Viewers are recorded at once; more servers keep one heavy
+      # page from slowing the others.
+      - op: replace
+        path: /spec/replicas
+        value: 4
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: "redis://flashapp-reanalysis-redis:6379/0"
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: CAPTCHA_ENABLED
+          value: "false"
+      # Changing this value rolls the pods, which then pull develop-full again
+      # (the tag does not move, so nothing else restarts them).
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {openms.de/build: "27f80a0"}
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: {memory: 1Gi, cpu: "1"}
+          limits: {memory: 12Gi, cpu: "4"}
+  - target:
+      kind: Deployment
+      name: sync
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: "redis://flashapp-reanalysis-redis:6379/0"
+  # One dataset per worker at a time: sixteen datasets run in parallel. A
+  # worker's CPU limit is also its thread budget (the cgroup quota), shared
+  # by the files of its run.
+  - target:
+      kind: Deployment
+      name: rq-worker
+    patch: |
+      - op: replace
+        path: /spec/replicas
+        value: 16
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0/value
+        value: "redis://flashapp-reanalysis-redis:6379/0"
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+      - op: add
+        path: /spec/template/metadata/annotations
+        value: {openms.de/build: "27f80a0"}
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: {memory: 4Gi, cpu: "2"}
+          limits: {memory: 32Gi, cpu: "8"}
