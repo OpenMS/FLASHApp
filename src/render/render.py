@@ -12,7 +12,9 @@ import inspect
 import json
 import shutil
 import threading
+import time
 from functools import lru_cache
+from importlib import import_module
 from pathlib import Path
 
 import polars as pl
@@ -47,7 +49,8 @@ from src.common.plot_style import PEAK, PICKED, spectrum_styling
 from src.render import proteoform_edits, teaching
 from src.render.sequence import getFragmentDataFromSeq
 from src.render.structure import (
-    StructureStore, download_enabled, get_structure, structure_dir, structure_key,
+    StructureStore, download_enabled, get_structure_async, structure_dir, structure_key,
+    uniprot_accession,
 )
 from src.render.structure_files import structure_action_handler, upload_errors
 from src.viz import columns as columns_lib, plumbing
@@ -73,6 +76,9 @@ def _code_version():
         __file__, insight_data.__file__, validation_data.__file__, qc_data.__file__,
         hierarchy_data.__file__, prsm_data.__file__, go_terms.__file__, mass_shifts.__file__, id_diagnosis.__file__,
         str(Path(__file__).with_name('quant_cells.py')),
+        str(Path(__file__).with_name('stoichiometry_view.py')),
+        str(Path(__file__).with_name('adducts.py')),
+        str(Path(__file__).parents[1] / 'parse' / 'stoichiometry.py'),
         # The library panels the cells are configured with
         *sorted(str(f) for f in Path(__file__).parents[1].joinpath('viz').rglob('*.py')),
     ):
@@ -136,6 +142,11 @@ EDIT_IDENTIFIER = 'sequence_edit'
 # with an openms-insight release without it
 FRAGMENT_MATCHES_IDENTIFIER = 'fragment_matches'
 FRAGMENT_MARKS = hasattr(DeconvolvedSpectrum, 'set_fragment_matches_identifier')
+# An openms-insight whose Structure View draws a loading bar
+_LOADING_STATUS = 'loading' in getattr(
+    import_module('openms_insight.components.protein_structure_view'), 'STRUCTURE_STATUSES', ())
+# How often a Structure View waiting for a download looks at it (seconds)
+STRUCTURE_POLL_SECONDS = 0.5
 # openms-insight releases whose LinePlot marks labelled x positions (x_markers)
 X_MARKERS = 'x_markers' in inspect.signature(LinePlot.__init__).parameters
 # Reporter ions of neighbouring TMT channels are 0.0063 m/z apart
@@ -998,43 +1009,154 @@ def _build(comp_name, file_manager, dataset_id, tool, state_manager):
         return component, {}
 
     if comp_name == 'structure_view':
-        component = _component(
-            ProteinStructureView, f'{comp_name}-{tool}', fm, ds,
-            ['sequence_data', 'protein_dfs', 'scan_table', 'sequence_view', 'settings'],
-            lambda: dict(
-                data=insight_data.proteoform_sequences(fm, ds),
-                **structure_view.settings(fm.get_results(ds, ['settings'])['settings']),
-            ),
-        )
-        component.set_structure(_structure(fm, ds, state_manager.get_selection('protein')))
-        component.on_structure_action(structure_action_handler(structure_dir(fm)))
-        return component, {}
+        structure, partners = _structure(fm, ds, state_manager.get_selection('protein'))
+        return _structure_component(fm, ds, tool, structure, partners), {}
 
     raise ValueError(f'Unknown viewer component {comp_name!r}')
 
 
-def _structure(file_manager, dataset_id, protein_index):
-    """The selected proteoform's structure for the Structure View (see
-    src/render/structure.py), or None while no proteoform is selected."""
-    if protein_index is None:
-        return None
-    proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
-    match = proteins.loc[proteins['index'] == protein_index, 'accession']
-    if len(match) == 0:
-        return None
-    structure = get_structure(
-        StructureStore(structure_dir(file_manager)), match.iloc[0],
-        download=download_enabled(st.session_state.get('settings')),
+def _structure_component(fm, ds, tool, structure, partners):
+    """The Structure View showing ``structure`` (see _structure)."""
+    component = _component(
+        ProteinStructureView, f'structure_view-{tool}', fm, ds,
+        ['sequence_data', 'protein_dfs', 'scan_table', 'sequence_view', 'settings'],
+        lambda: dict(
+            data=insight_data.proteoform_sequences(fm, ds),
+            **structure_view.settings(fm.get_results(ds, ['settings'])['settings']),
+        ),
     )
-    error = upload_errors().get(structure_key(match.iloc[0]))
+    component.set_structure(_shown_structure(structure))
+    if hasattr(component, 'set_partners'):
+        component.set_partners(partners)
+    component.on_structure_action(structure_action_handler(structure_dir(fm)))
+    return component
+
+
+def _render_structure_view(file_manager, dataset_id, tool, state_manager, key):
+    """The Structure View. A structure that is still downloading does not hold
+    up the page: the view shows how far the download is and checks on it twice
+    a second, then the page is drawn again with the structure."""
+    request, partners = _structure_request(
+        file_manager, dataset_id, state_manager.get_selection('protein'))
+    structure = _fetch_structure(request)
+    component = _structure_component(file_manager, dataset_id, tool, structure, partners)
+    if not _is_loading(structure):
+        component(key=key, state_manager=state_manager, help=teaching.help())
+        return
+    first = [True]
+
+    def poll():
+        # A fragment that runs on its own may run in another thread, where
+        # the result store (SQLite) cannot be used: only the download is
+        # asked about again, and the component built above is reused.
+        shown = structure
+        if not first[0]:
+            shown = _fetch_structure(request)
+            if not _is_loading(shown):
+                # Drawn with the whole page, so it links with the other views
+                _rerun_app_from_poll()
+            component.set_structure(_shown_structure(shown))
+        first[0] = False
+        with teaching.drawing('structure_view'):
+            component(key=key, state_manager=state_manager, help=teaching.help())
+
+    st.fragment(poll, run_every=STRUCTURE_POLL_SECONDS)()
+
+
+def _shown_structure(structure):
+    """The structure as the installed openms-insight can show it: one
+    without the loading state shows a loading structure as a notice."""
+    if structure is not None and structure.get('status') == 'loading' and not _LOADING_STATUS:
+        return {**structure, 'status': 'missing'}
+    return structure
+
+
+def _is_loading(structure):
+    return structure is not None and structure.get('status') == 'loading'
+
+
+def _oligomer_of(file_manager, dataset_id, picked):
+    """({UniProt accession: copies}, {accession: name}) of the oligomeric
+    state found for the spectrum of the picked proteoform, or (None, None)
+    when there is none (no stoichiometry, undetermined, one copy)."""
+    if 'Scan' not in picked.columns or not file_manager.result_exists(dataset_id, 'stoichiometry'):
+        return None, None
+    scan = picked['Scan'].iloc[0]
+    rows = file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry'] or []
+    row = next((r for r in rows if str(r.get('Scan')) == str(scan)), None)
+    if row is None or not row.get('Copies'):
+        return None, None
+    names = {acc: name for name, acc in (row.get('Accessions') or {}).items() if acc}
+    return dict(row['Copies']), names
+
+
+def _partners(proteins, picked, copies, names):
+    """The other proteins of a heteromer, as Structure View partners: for
+    each accession of `copies` but the picked one, the best proteoform of
+    the same spectrum, so its chains show its own matched fragment ions."""
+    if not copies or 'Scan' not in proteins.columns:
+        return []
+    own = uniprot_accession(picked['accession'].iloc[0])
+    same_scan = proteins.loc[proteins['Scan'].astype(str) == str(picked['Scan'].iloc[0])]
+    partners = []
+    for accession in copies:
+        if accession == own:
+            continue
+        rows = same_scan.loc[same_scan['accession'].map(uniprot_accession) == accession]
+        if rows.empty:
+            continue
+        if 'Score' in rows.columns:
+            rows = rows.sort_values('Score', ascending=False)
+        partners.append({
+            'where': {'proteoform_index': int(rows['index'].iloc[0])},
+            'label': (names or {}).get(accession) or accession,
+        })
+    return partners
+
+
+def _structure(file_manager, dataset_id, protein_index):
+    """(structure, partners) of the selected proteoform for the Structure
+    View (see src/render/structure.py and _partners); (None, []) while no
+    proteoform is selected."""
+    request, partners = _structure_request(file_manager, dataset_id, protein_index)
+    return _fetch_structure(request), partners
+
+
+def _structure_request(file_manager, dataset_id, protein_index):
+    """(what to ask get_structure_async for, partners) of the selected
+    proteoform; (None, []) while none is selected. The request holds no
+    reference to the result store, so a Structure View that checks on a
+    download from a fragment's own thread can ask again with it."""
+    if protein_index is None:
+        return None, []
+    proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+    picked = proteins.loc[proteins['index'] == protein_index]
+    match = picked['accession']
+    if len(match) == 0:
+        return None, []
+    override = _stoichiometry_override(dataset_id)
+    if override and override.get('protein') == protein_index:
+        copies, names = override.get('copies'), override.get('names')
+    else:
+        copies, names = _oligomer_of(file_manager, dataset_id, picked)
+    request = {'root': structure_dir(file_manager), 'accession': match.iloc[0],
+               'complex_copies': copies, 'names': names}
+    return request, _partners(proteins, picked, copies, names)
+
+
+def _fetch_structure(request):
+    """The structure the request names: stored, downloaded, or 'loading'
+    while its download runs in the background."""
+    if request is None:
+        return None
+    structure = get_structure_async(
+        StructureStore(request['root']), request['accession'],
+        download=download_enabled(st.session_state.get('settings')),
+        complex_copies=request['complex_copies'], names=request['names'],
+    )
+    error = upload_errors().get(structure_key(request['accession']))
     if error is not None:
         structure['upload_error'] = error
-    if structure['status'] == 'ok':
-        structure['label'] = (
-            f"AlphaFold DB model {structure.get('name') or structure['accession']}"
-            if structure.get('source') == 'alphafold'
-            else f"Uploaded structure {structure.get('name') or ''}".strip()
-        )
     return structure
 
 
@@ -1168,6 +1290,407 @@ def _render_id_diagnostics(file_manager, dataset_id, state_manager, key):
               height=min(TABLE_HEIGHT + 300, 200 + 36 * table.height + 60 * rows_with_causes))
 
 
+def _stoichiometry_override(dataset_id):
+    """The structure picked in the oligomer table of this dataset: {'scan',
+    'row', 'source', 'protein', 'copies', 'names'}, or None."""
+    return st.session_state.get(f'stoich_structure_{dataset_id}')
+
+
+def _structure_chips(file_manager, table_row, accessions):
+    """Structure chips of one row of the oligomer table: the PDB assemblies
+    holding exactly its copies (one copy of a lone protein, or the whole
+    complex) and no other protein, else one grey chip that opens the
+    AlphaFold model. An entry whose assemblies hold the protein in another
+    number of copies is no chip of the row."""
+    from src.render import stoichiometry_view
+    from src.render.structure import _known_complex_entries, complex_key
+
+    copies = stoichiometry_view.row_copies(table_row, accessions)
+    if not copies:
+        return []
+    store = StructureStore(structure_dir(file_manager))
+    lookup = download_enabled(st.session_state.get('settings'))
+    entries = _known_complex_entries(store, complex_key(copies), copies, lookup, None, time.time())
+    single = sum(copies.values()) == 1
+    what = 'one copy of this protein' if single else 'exactly this complex'
+    chips = [{'id': f"complex:{e['pdb_id']}:{e['assembly']}", 'label': e['pdb_id'].upper(),
+              'kind': 'complex', 'title': f"PDB {e['pdb_id'].upper()}, assembly {e['assembly']}: "
+                                          f'holds {what} and no other protein'} for e in entries]
+    if chips:
+        return chips
+    if single:
+        return [{'id': 'alphafold', 'label': 'AlphaFold', 'kind': 'alphafold',
+                 'title': 'No PDB assembly holds one copy of this protein alone: its AlphaFold model.'}]
+    return [{'id': 'alphafold', 'label': 'no complex structure', 'kind': 'none',
+             'title': 'No PDB assembly holds exactly this complex. '
+                      'Click to show the AlphaFold model of one copy.'}]
+
+
+def _proteoform_for(file_manager, dataset_id, scan, copies):
+    """Index of the proteoform to show a structure of: one of this spectrum
+    whose protein is in ``copies``, else any proteoform of those proteins."""
+    from src.render.structure import uniprot_accession
+
+    if not file_manager.result_exists(dataset_id, 'protein_dfs'):
+        return None
+    proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+    if 'accession' not in proteins.columns:
+        return None
+    accs = proteins['accession'].map(uniprot_accession)
+    of_protein = proteins.loc[accs.isin(list(copies))]
+    if of_protein.empty:
+        return None
+    if 'Scan' in of_protein.columns:
+        same = of_protein.loc[of_protein['Scan'].astype(str) == str(scan)]
+        if not same.empty:
+            of_protein = same
+    # The first protein of the composition comes first
+    order = {acc: i for i, acc in enumerate(copies)}
+    of_protein = of_protein.assign(_o=accs.loc[of_protein.index].map(order)).sort_values('_o', kind='stable')
+    return int(of_protein['index'].iloc[0])
+
+
+def _ligands_for(file_manager, settings, accessions):
+    """Look up the UniProt ligands of proteins not looked up yet, in the
+    background (once per session when it fails). Returns the settings, saved
+    when anything was added, and the accessions still being looked up."""
+    from src.render import adducts
+
+    if not download_enabled(st.session_state.get('settings')):
+        return settings, []
+    failed = st.session_state.setdefault('stoich_ligand_failures', set())
+    missing = [a for a in adducts.missing_ligands(settings, accessions) if a not in failed]
+    loading, added = [], False
+    for acc in missing:
+        lookup = adducts.fetch_ligands_async(acc)
+        if lookup['status'] == 'done':
+            settings = adducts.store_ligands(settings, acc, lookup['ligands'])
+            added = True
+        elif lookup['status'] == 'failed':
+            failed.add(acc)
+        else:
+            loading.append(acc)
+    if added:
+        adducts.save_settings(file_manager.workflow_dir, settings)
+    return settings, loading
+
+
+
+def _rerun_app_from_poll():
+    """Rerun the whole page from a fragment that polls with ``run_every``.
+
+    ``st.rerun()`` sends the page again with the list of large elements the
+    browser held when the poll began. The browser forgets an element that no
+    run has drawn for two runs, and the polls count as runs, so by the time
+    the page arrives it may no longer hold an element the server only names
+    by its hash ("Cached ForwardMsg MISS", a connection error). Leaving that
+    list empty makes the server send every element in full this once."""
+    ctx = get_script_run_ctx()
+    if ctx is not None:
+        ctx.cached_message_hashes = set()
+    st.rerun()
+
+
+LIGAND_POLL_SECONDS = 0.5
+
+
+def _ligand_loading(accessions):
+    """In place of the oligomer table while the ligands of ``accessions`` are
+    looked up: what is looked up with a progress bar; the page is drawn again
+    once all lookups have finished."""
+    from src.render import adducts
+
+    def poll():
+        running = adducts.lookups_running(accessions)
+        if not running:
+            _rerun_app_from_poll()
+        share = adducts.lookup_share(running)
+        names = ', '.join(running)
+        done = sum(p.get('done') or 0 for p in running.values())
+        total = sum(p.get('total') or 0 for p in running.values())
+        detail = (f'Fetching the masses of {done} of {total} ligands' if share is not None
+                  else 'Asking UniProt which ligands bind')
+        with st.container(border=True):
+            st.markdown(f'**Oligomeric state** · Looking up the ligands of {names} in UniProt…')
+            st.progress(share if share is not None else 0.0, text=detail)
+            st.caption('The candidates are listed with their adducts once the ligands are known. '
+                       'The other views can be used meanwhile.')
+
+    st.fragment(poll, run_every=LIGAND_POLL_SECONDS)()
+
+
+@st.dialog('Adducts', width='large')
+def _adducts_dialog(workflow_dir, accessions):
+    """The units the mass difference of a candidate is explained with."""
+    from src.render import adducts
+
+    settings = adducts.load_settings(workflow_dir)
+    st.caption('A candidate\'s mass difference is matched against every combination of the ticked '
+               'units. The chance of a candidate does not depend on them: pick the fit you believe.')
+    c1, c2, c3 = st.columns(3)
+    tolerance = c1.number_input('Tolerance (Da)', 0.1, 50.0, float(settings['tolerance']), 0.5)
+    max_units = c2.slider('Most units in one fit', 1, adducts.MAX_UNITS, int(settings['max_units']))
+    calibration = c3.number_input(
+        'm/z calibration (ppm)', -100.0, 100.0, float(settings.get('calibration_ppm', 0.0)), 1.0,
+        help='Corrects the measured m/z of the isolation window by this many ppm. Every '
+             'composition and charge is placed on the same corrected scale, and the mass '
+             'offsets follow.')
+    rows = [{'source': 'Common', 'name': u['name'], 'mass': u['mass'], 'on': u['on']}
+            for u in settings['common']]
+    for acc in accessions:
+        rows += [{'source': f'UniProt {acc}', 'name': u['name'], 'mass': u['mass'], 'on': u['on']}
+                 for u in settings['ligands'].get(acc, [])]
+    st.markdown('**Common adducts and ligands from UniProt**')
+    known = st.data_editor(
+        rows, key='stoich_adducts_known', hide_index=True, use_container_width=True,
+        disabled=['source', 'name', 'mass'],
+        column_config={'source': st.column_config.TextColumn('Source'), 'name': st.column_config.TextColumn('Name'),
+                       'mass': st.column_config.NumberColumn('Mass (Da)', format='%.3f'),
+                       'on': st.column_config.CheckboxColumn('Use')},
+    )
+    st.markdown('**Your own**')
+    custom = st.data_editor(
+        [{'name': u['name'], 'mass': u['mass'], 'on': u['on']} for u in settings['custom']]
+        or [{'name': '', 'mass': None, 'on': True}],
+        key='stoich_adducts_custom', hide_index=True, use_container_width=True, num_rows='dynamic',
+        column_config={'name': st.column_config.TextColumn('Name'),
+                       'mass': st.column_config.NumberColumn('Mass (Da)', format='%.3f'),
+                       'on': st.column_config.CheckboxColumn('Use')},
+    )
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button('Apply', type='primary', use_container_width=True):
+        ticks = {(r['source'], r['name']): bool(r['on']) for r in known}
+        settings['tolerance'], settings['max_units'] = tolerance, max_units
+        settings['calibration_ppm'] = calibration
+        settings['common'] = [{**u, 'on': ticks.get(('Common', u['name']), u['on'])} for u in settings['common']]
+        for acc in accessions:
+            settings['ligands'][acc] = [{**u, 'on': ticks.get((f'UniProt {acc}', u['name']), u['on'])}
+                                        for u in settings['ligands'].get(acc, [])]
+        settings['custom'] = [r for r in custom if r.get('name') and r.get('mass')]
+        adducts.save_settings(workflow_dir, settings)
+        st.rerun()
+    if b2.button('↻ Fetch again', use_container_width=True, help='Look up the ligands in UniProt again'):
+        for acc in accessions:
+            settings['ligands'].pop(acc, None)
+        st.session_state.get('stoich_ligand_failures', set()).difference_update(accessions)
+        adducts.save_settings(workflow_dir, settings)
+        st.rerun()
+    if b3.button('Reset', use_container_width=True, help='Back to the common adducts, ligands kept'):
+        fresh = adducts.default_settings()
+        fresh['ligands'] = {a: [{**u, 'on': True} for u in v] for a, v in settings['ligands'].items()}
+        fresh['picks'] = settings['picks']
+        adducts.save_settings(workflow_dir, fresh)
+        st.rerun()
+    b4.download_button('Export', json.dumps(settings, indent=1, ensure_ascii=False),
+                       file_name='adducts.json', mime='application/json', use_container_width=True)
+    upload = st.file_uploader('Import settings (JSON)', type=['json'], key='stoich_adducts_import')
+    if upload is not None and st.button('Use the imported settings'):
+        try:
+            imported = json.loads(upload.getvalue())
+        except ValueError:
+            st.error('This file is not JSON.')
+        else:
+            adducts.save_settings(workflow_dir, adducts.validate(imported if isinstance(imported, dict) else {}))
+            st.rerun()
+
+
+def _render_stoichiometry(file_manager, dataset_id, state_manager, key):
+    """The oligomeric state FLASHAnnotator found for each spectrum of a
+    native run: for the picked spectrum, its result and the oligomer table
+    (every candidate of the isolated ion, then the larger complexes the MS1
+    spectrum holds, each with where it sits in the isolation window, its
+    charge states, its chance and its structures; a structure clicked there
+    is shown in the Structure View), then a table of every spectrum
+    (picking one picks it in the other components)."""
+    from src.render import adducts, stoichiometry_view
+
+    oligomer_table = getattr(openms_insight, 'OligomerTable', None)
+    if oligomer_table is None:
+        st.info('The oligomer table needs a newer openms-insight.')
+        return
+    if not file_manager.result_exists(dataset_id, 'stoichiometry'):
+        st.info('This run has no oligomeric state. Run a native sample with '
+                '**Stoichiometry of the isolated ion** on to fill this view.')
+        return
+    rows = file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry'] or []
+    if not rows:
+        st.info('FLASHAnnotator found no oligomeric state in this run.')
+        return
+    frame = insight_data._scan_index_of(
+        file_manager, dataset_id, stoichiometry_view.table_frame(rows).lazy()
+    ).collect()
+    by_index = {i: r for i, r in zip(frame['scan_idx'].to_list(), rows) if i is not None}
+    picked = state_manager.get_selection('scan')
+    row = by_index.get(picked, rows[0])
+    peaks = (file_manager.get_results(dataset_id, ['stoichiometry_ms1'])['stoichiometry_ms1']
+             if file_manager.result_exists(dataset_id, 'stoichiometry_ms1') else None) or []
+
+    accessions = [a for a in (row.get('Accessions') or {}).values() if a]
+    workflow_dir = file_manager.workflow_dir
+    settings, loading = _ligands_for(file_manager, adducts.load_settings(workflow_dir), accessions)
+    names = row.get('Accessions') or {}
+    table_rows = row.get('Rows') or []
+
+    def fits_of(i, delta):
+        r = table_rows[i]
+        row_accs = [names.get(name) for name, _ in r.get('copies') or [] if names.get(name)]
+        fits = adducts.explain(delta, adducts.units_for(settings, row_accs),
+                               settings['tolerance'], settings['max_units'])
+        return fits, adducts.picked(settings, dataset_id, row['Scan'], i, fits)
+
+    def chips_of(i, r):
+        return _structure_chips(file_manager, r, names)
+
+    group_key = stoichiometry_view.NATIVE_GROUP_IDENTIFIER
+
+    def show_structure(i, source, quiet=False):
+        """Show structure ``source`` of row ``i`` in the Structure View; False
+        when the row has no identified proteoform to show it for."""
+        copies = stoichiometry_view.row_copies(table_rows[i], names)
+        protein = _proteoform_for(file_manager, dataset_id, row['Scan'], copies or {})
+        if not copies or protein is None:
+            if not quiet:
+                st.toast('No identified proteoform of this protein to show a structure for.')
+            return False
+        proteins = file_manager.get_results(dataset_id, ['protein_dfs'])['protein_dfs']
+        acc = proteins.loc[proteins['index'] == protein, 'accession'].iloc[0]
+        StructureStore(structure_dir(file_manager)).set_choice(structure_key(acc), source)
+        st.session_state[f'stoich_structure_{dataset_id}'] = {
+            'scan': row['Scan'], 'row': i, 'source': source,
+            'protein': protein, 'copies': copies,
+            'names': {a: n for n, a in names.items() if a},
+        }
+        state_manager.set_selection('protein', protein)
+        return True
+
+    # A complex clicked on the native MS1 spectrum opens its row here and its
+    # structure (the first one the row offers) in the Structure View
+    seen_key = f'stoich_native_seen_{dataset_id}'
+    clicked = _native_group_selection(state_manager, dataset_id, row)
+    picked_row = stoichiometry_view.native_group_row(clicked, row['Scan'])
+    if picked_row is not None and picked_row < len(table_rows) and st.session_state.get(seen_key) != clicked:
+        st.session_state[seen_key] = clicked
+        chip = next((c['id'] for c in chips_of(picked_row, table_rows[picked_row]) or []
+                     if c.get('kind') != 'none'), None)
+        if chip is None or not show_structure(picked_row, chip, quiet=True):
+            # nothing to show in the Structure View: only the row is marked
+            st.session_state[f'stoich_structure_{dataset_id}'] = {
+                'scan': row['Scan'], 'row': picked_row, 'source': chip or '',
+                'protein': None, 'copies': None, 'names': None,
+            }
+        st.rerun()
+
+    override = _stoichiometry_override(dataset_id)
+    selected = None
+    if override and str(override.get('scan')) == str(row['Scan']) \
+            and override.get('protein') in (None, state_manager.get_selection('protein')):
+        selected = (override['row'], override['source'])
+    elif picked_row is not None and picked_row < len(table_rows):
+        # before any pick, the complex the spectrum shows picked (the isolated ion)
+        selected = (picked_row, '')
+
+    def on_action(action):
+        if action['op'] == 'settings':
+            _adducts_dialog(workflow_dir, accessions)
+            return False
+        if action['op'] == 'fit':
+            settings['picks'][adducts.pick_key(dataset_id, row['Scan'], action['row'])] = action['index']
+            adducts.save_settings(workflow_dir, settings)
+            return True
+        if not show_structure(action['row'], action['id']):
+            return False
+        # the spectrum highlights the complex whose structure is shown
+        group = stoichiometry_view.native_group_id(row['Scan'], action['row'])
+        st.session_state[seen_key] = group
+        state_manager.set_selection(group_key, group)
+        return True
+
+    if loading:
+        # The candidates' fits need the ligands: the rest of the page is drawn meanwhile
+        _ligand_loading(loading)
+    else:
+        payload = stoichiometry_view.table_payload(row, peaks, fits_of, chips_of, selected=selected,
+                                                     calibration_ppm=settings.get('calibration_ppm', 0.0))
+        oligomers = oligomer_table(cache_id=f'stoichiometry_{dataset_id}', settings_label='Adducts')
+        oligomers.set_oligomers(payload).on_action(on_action)
+        oligomers(key=f'{key}_oligomers_{dataset_id}', state_manager=state_manager)
+    if len(rows) > 1:
+        table = _component(
+            Table, 'stoichiometry_table', file_manager, dataset_id, ['stoichiometry', 'scan_table'],
+            lambda: dict(data=frame.filter(pl.col('scan_idx').is_not_null()).lazy(),
+                         **stoichiometry_view.table_settings()),
+        )
+        table(key=f'{key}_table', state_manager=state_manager,
+              height=stoichiometry_view.table_height(len(rows), TABLE_HEIGHT))
+
+
+NATIVE_MS1_HEIGHT = 420
+
+
+def _native_group_selection(state_manager, dataset_id, row):
+    """The complex picked on the native MS1 spectrum of ``row``'s spectrum.
+    Until one of its complexes is picked, the isolated ion is (as seen, so the
+    oligomer table does not take it for a click)."""
+    from src.render import stoichiometry_view
+
+    key = stoichiometry_view.NATIVE_GROUP_IDENTIFIER
+    current = state_manager.get_selection(key)
+    if stoichiometry_view.native_group_row(current, row.get('Scan')) is not None:
+        return current
+    default = stoichiometry_view.default_native_group(row)
+    if default is not None:
+        state_manager.set_selection(key, default)
+        st.session_state[f'stoich_native_seen_{dataset_id}'] = default
+    return default
+
+
+def _render_native_ms1(file_manager, dataset_id, state_manager, key):
+    """The MS1 spectrum of a native run: the isolation window of the picked
+    spectrum, and each complex FLASHAnnotator found (the isolated ion and the
+    larger complexes) as a group of its charge-state peaks, labelled with its
+    mass, with a picture of the complex above it. Every complex found is
+    highlighted; the picked one (at first the isolated ion) in the selected
+    colour."""
+    from src.render import stoichiometry_view
+
+    if not file_manager.result_exists(dataset_id, 'stoichiometry_ms1'):
+        st.info('This run has no MS1 spectrum of its native ions. Run a native sample with '
+                '**Stoichiometry of the isolated ion** on to fill this view.')
+        return
+    peaks = file_manager.get_results(dataset_id, ['stoichiometry_ms1'])['stoichiometry_ms1'] or []
+    if not peaks:
+        st.info('The MS1 spectrum of this run holds no peaks.')
+        return
+    rows = (file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry']
+            if file_manager.result_exists(dataset_id, 'stoichiometry') else None) or []
+    row = None
+    if rows:
+        frame = insight_data._scan_index_of(
+            file_manager, dataset_id, stoichiometry_view.table_frame(rows).lazy()
+        ).collect()
+        by_index = {i: r for i, r in zip(frame['scan_idx'].to_list(), rows) if i is not None}
+        row = by_index.get(state_manager.get_selection('scan'), rows[0])
+
+    component = _component(
+        DeconvolvedSpectrum, 'native_ms1', file_manager, dataset_id, ['stoichiometry_ms1'],
+        lambda: dict(
+            data=stoichiometry_view.native_frame(peaks).lazy(), view='annotated',
+            signal_column=None, title='MS1 spectrum',
+            styling=spectrum_styling(), **_svg('native-ms1-spectrum'),
+        ),
+    )
+    if row is not None and hasattr(component, 'set_isolation_window'):
+        component.set_isolation_window(row.get('IsolationLow'), row.get('IsolationHigh'), row.get('IonMz'))
+    if row is not None and hasattr(component, 'set_peak_groups'):
+        _native_group_selection(state_manager, dataset_id, row)
+        groups = stoichiometry_view.native_peak_groups(row, peaks)
+        kwargs = dict(identifier=stoichiometry_view.NATIVE_GROUP_IDENTIFIER)
+        if 'selected_color' in inspect.signature(component.set_peak_groups).parameters:
+            kwargs['selected_color'] = stoichiometry_view.NATIVE_SELECTED
+        component.set_peak_groups(groups, **kwargs)
+    component(key=f'{key}_native_ms1_{dataset_id}', state_manager=state_manager, height=NATIVE_MS1_HEIGHT)
+
+
 INSPECT_LABEL = 'Inspect this spectrum in Match fragments'
 
 
@@ -1232,6 +1755,15 @@ def _draw_cell(comp_name, file_manager, dataset_id, tool, state_manager, key, on
     if comp_name == 'id_diagnostics':
         _render_id_diagnostics(file_manager, dataset_id, state_manager, key)
         return
+    if comp_name == 'stoichiometry':
+        _render_stoichiometry(file_manager, dataset_id, state_manager, key)
+        return
+    if comp_name == 'native_ms1':
+        _render_native_ms1(file_manager, dataset_id, state_manager, key)
+        return
+    if comp_name == 'structure_view':
+        _render_structure_view(file_manager, dataset_id, tool, state_manager, key)
+        return
     if comp_name == 'go_enrichment':
         from src.render import go_view
         go_view.render_run(file_manager, dataset_id, state_manager, key)
@@ -1280,6 +1812,24 @@ def _grid_lock() -> threading.Lock:
         return _GRID_LOCKS.setdefault(key, threading.Lock())
 
 
+# Components left out of a run that has nothing for them, by the result they
+# draw: the MS1 spectrum of the native ions exists only for a run given an MS1
+# file, and would otherwise fill a whole row with a note
+DRAWN_ONLY_WITH = {'native_ms1': 'stoichiometry_ms1'}
+
+
+def shown_rows(rows, file_manager, dataset_id):
+    """``rows`` without the components whose result the run lacks
+    (``DRAWN_ONLY_WITH``); rows left empty go. A layout of nothing else stays."""
+    missing = {name for name, result in DRAWN_ONLY_WITH.items()
+               if not file_manager.result_exists(dataset_id, result)}
+    if not missing:
+        return rows
+    kept = [[name for name in row if name not in missing] for row in rows]
+    kept = [row for row in kept if row]
+    return kept or rows
+
+
 def render_grid(
     selected_data, layout_info_per_exp, file_manager, tool, identifier,
     grid_key='flash_viewer_grid', on_missing=None, on_inspect=None,
@@ -1289,6 +1839,7 @@ def render_grid(
     ``on_inspect(dataset_id, scan_idx, proteoform_index)``: the inspect button
     of each row of the spectrum tables (``inspect_scan.TABLES``); returns True to
     rerun."""
+    layout_info_per_exp = shown_rows(layout_info_per_exp, file_manager, selected_data)
     with _grid_lock():
         state_manager = _state_manager(tool, identifier, selected_data)
         # A click updates every view of the grid in one rerun, not one per view

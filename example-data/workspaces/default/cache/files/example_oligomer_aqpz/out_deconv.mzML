@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<indexedmzML xmlns="http://psi.hupo.org/ms/mzml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://psi.hupo.org/ms/mzml http://psidev.info/files/ms/mzML/xsd/mzML1.1.0_idx.xsd">
+<mzML xmlns="http://psi.hupo.org/ms/mzml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://psi.hupo.org/ms/mzml http://psidev.info/files/ms/mzML/xsd/mzML1.1.0.xsd" accession="" version="1.1.0">
+	<cvList count="5">
+		<cv id="MS" fullName="Proteomics Standards Initiative Mass Spectrometry Ontology" URI="http://psidev.cvs.sourceforge.net/*checkout*/psidev/psi/psi-ms/mzML/controlledVocabulary/psi-ms.obo"/>
+		<cv id="UO" fullName="Unit Ontology" URI="http://obo.cvs.sourceforge.net/obo/obo/ontology/phenotype/unit.obo"/>
+		<cv id="BTO" fullName="BrendaTissue545" version="unknown" URI="http://www.brenda-enzymes.info/ontology/tissue/tree/update/update_files/BrendaTissueOBO"/>
+		<cv id="GO" fullName="Gene Ontology - Slim Versions" version="unknown" URI="http://www.geneontology.org/GO_slims/goslim_goa.obo"/>
+		<cv id="PATO" fullName="Quality ontology" version="unknown" URI="http://obo.cvs.sourceforge.net/*checkout*/obo/obo/ontology/phenotype/quality.obo"/>
+	</cvList>
+	<fileDescription>
+		<fileContent>
+			<cvParam cvRef="MS" accession="MS:1000580" name="MSn spectrum" />
+		</fileContent>
+		<sourceFileList count="1">
+			<sourceFile id="sf_ru_0" name="20231112 AQPZ Ecoli polar5209_EHCD250.RAW" location="file:///C:\Users\KyowonJeong\Dropbox">
+				<cvParam cvRef="MS" accession="MS:1000569" name="SHA-1" value="ccd8b89f9339ce673f2de1c80bd8d61b221b121b" />
+				<cvParam cvRef="MS" accession="MS:1000563" name="Thermo RAW format" />
+				<cvParam cvRef="MS" accession="MS:1000768" name="Thermo nativeID format" />
+			</sourceFile>
+		</sourceFileList>
+	</fileDescription>
+	<sampleList count="1">
+		<sample id="sa_0" name="">
+			<cvParam cvRef="MS" accession="MS:1000004" name="sample mass" value="0" unitAccession="UO:0000021" unitName="gram" unitCvRef="UO" />
+			<cvParam cvRef="MS" accession="MS:1000005" name="sample volume" value="0" unitAccession="UO:0000098" unitName="milliliter" unitCvRef="UO" />
+			<cvParam cvRef="MS" accession="MS:1000006" name="sample concentration" value="0" unitAccession="UO:0000175" unitName="gram per liter" unitCvRef="UO" />
+		</sample>
+	</sampleList>
+	<softwareList count="3">
+		<software id="so_in_0" version="2.13-213009/2.13.0.3159" >
+			<cvParam cvRef="MS" accession="MS:1000532" name="Xcalibur" />
+		</software>
+		<software id="so_default" version="" >
+			<cvParam cvRef="MS" accession="MS:1000799" name="custom unreleased software tool" value="" />
+		</software>
+		<software id="so_dp_sp_0_pm_0" version="3.0.21183" >
+			<cvParam cvRef="MS" accession="MS:1000615" name="ProteoWizard software" />
+		</software>
+	</softwareList>
+	<instrumentConfigurationList count="1">
+		<instrumentConfiguration id="ic_0">
+			<cvParam cvRef="MS" accession="MS:1001911" name="Q Exactive" />
+			<cvParam cvRef="MS" accession="MS:1000529" name="instrument serial number" value="Exactive Series slot #11"/>
+			<componentList count="4">
+				<source order="1">
+					<cvParam cvRef="MS" accession="MS:1000485" name="nanospray inlet" />
+					<cvParam cvRef="MS" accession="MS:1000398" name="nanoelectrospray" />
+				</source>
+				<analyzer order="2">
+					<cvParam cvRef="MS" accession="MS:1000014" name="accuracy" value="0" unitAccession="UO:0000169" unitName="parts per million" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000022" name="TOF Total Path Length" value="0" unitAccession="UO:0000008" unitName="meter" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000024" name="final MS exponent" value="0" />
+					<cvParam cvRef="MS" accession="MS:1000025" name="magnetic field strength" value="0" unitAccession="UO:0000228" unitName="tesla" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000081" name="quadrupole" />
+				</analyzer>
+				<analyzer order="3">
+					<cvParam cvRef="MS" accession="MS:1000014" name="accuracy" value="0" unitAccession="UO:0000169" unitName="parts per million" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000022" name="TOF Total Path Length" value="0" unitAccession="UO:0000008" unitName="meter" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000024" name="final MS exponent" value="0" />
+					<cvParam cvRef="MS" accession="MS:1000025" name="magnetic field strength" value="0" unitAccession="UO:0000228" unitName="tesla" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000484" name="orbitrap" />
+				</analyzer>
+				<detector order="4">
+					<cvParam cvRef="MS" accession="MS:1000028" name="detector resolution" value="0" />
+					<cvParam cvRef="MS" accession="MS:1000029" name="sampling frequency" value="0" unitAccession="UO:0000106" unitName="hertz" unitCvRef="UO" />
+					<cvParam cvRef="MS" accession="MS:1000624" name="inductive detector" />
+				</detector>
+			</componentList>
+			<softwareRef ref="so_in_0" />
+		</instrumentConfiguration>
+	</instrumentConfigurationList>
+	<dataProcessingList count="1">
+		<dataProcessing id="dp_sp_0">
+			<processingMethod order="0" softwareRef="so_dp_sp_0_pm_0">
+				<cvParam cvRef="MS" accession="MS:1000544" name="Conversion to mzML" />
+			</processingMethod>
+		</dataProcessing>
+	</dataProcessingList>
+	<run id="ru_0" defaultInstrumentConfigurationRef="ic_0" sampleRef="sa_0" startTimeStamp="2023-11-12T17:39:06Z" defaultSourceFileRef="sf_ru_0">
+		<userParam name="mzml_id" type="xsd:string" value="20231112 AQPZ Ecoli polar5209_EHCD250"/>
+		<spectrumList count="1" defaultDataProcessingRef="dp_sp_0">
+			<spectrum id="controllerType=0 controllerNumber=1 scan=1" index="0" defaultArrayLength="152" dataProcessingRef="dp_sp_0">
+				<cvParam cvRef="MS" accession="MS:1000127" name="centroid spectrum" />
+				<cvParam cvRef="MS" accession="MS:1000511" name="ms level" value="2" />
+				<cvParam cvRef="MS" accession="MS:1000580" name="MSn spectrum" />
+				<cvParam cvRef="MS" accession="MS:1000130" name="positive scan" />
+				<cvParam cvRef="MS" accession="MS:1000504" name="base peak m/z" value="2290.54848899999979" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS"/>
+				<cvParam cvRef="MS" accession="MS:1000505" name="base peak intensity" value="268.976009999999974" unitAccession="MS:1000131" unitName="number of detector counts" unitCvRef="MS"/>
+				<cvParam cvRef="MS" accession="MS:1000285" name="total ion current" value="4.4561609e04"/>
+				<cvParam cvRef="MS" accession="MS:1000528" name="lowest observed m/z" value="495.035037723687026" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS"/>
+				<cvParam cvRef="MS" accession="MS:1000527" name="highest observed m/z" value="2.525270405852873e04" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS"/>
+				<cvParam cvRef="MS" accession="MS:1000796" name="spectrum title" value="20231112 AQPZ Ecoli polar5209_EHCD250.1.1. File:&quot;20231112 AQPZ Ecoli polar5209_EHCD250.RAW&quot;, NativeID:&quot;controllerType=0 controllerNumber=1 scan=1&quot;"/>
+				<userParam name="DeconvMassInfo" type="xsd:string" value="tol=10.000000;massoffset=0.000000;chargemass=1.007276;precursorscan=0;precursormass=0;precursorQscore=0;precursorSNR=0;peaks=1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:2;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:4;1:1,0:2;1:1,0:1;1:1,0:1;1:1,0:1;1:1,0:2;1:1,0:2;1:1,0:2;1:1,0:1;1:1,0:2;1:1,0:2;1:1,0:1;1:1,0:2;1:1,0:3;1:1,0:1;1:1,0:3;1:1,0:4;1:1,0:2;1:1,0:3;1:1,0:5;1:1,0:2;1:1,0:2;1:1,0:2;1:1,0:3;1:1,0:3;1:1,0:3;1:1,0:1;1:1,0:2;1:1,0:3;1:1,0:2;1:1,0:2;1:2,0:3;1:1,0:3;1:1,0:3;1:1,0:2;1:2,0:3;1:1,0:2;1:2,0:3;1:1,0:3;1:1,0:3;1:1,0:5;1:1,0:2;1:1,0:2;1:2,0:2;1:1,0:4;1:2,0:3;1:2,0:5;1:2,0:5;2:2,0:4;1:1,0:3;2:2,0:3;1:1,0:3;1:2,1:3;2:2,1:3;2:2,1:5;2:2,1:4;1:2,0:4;2:2,0:4;2:2,0:3;2:2,0:4;2:2,1:4;2:2,1:3;2:2,0:5;2:2,0:3;2:2,0:4;2:2,0:6;2:2,1:3;2:2,1:5;2:2,1:6;2:2,1:10;3:3,1:5;3:3,0:6;2:3,2:6;2:3,2:7;2:2,1:6;2:3,1:8;2:3,0:10;2:3,0:7;3:3,1:9;3:3,2:10;3:3,0:11;3:3,2:11;2:3,1:9;3:3,2:9;3:3,0:10;3:3,2:8;3:3,1:9;2:3,2:7;3:3,2:8;3:3,3:6;3:3,1:9;3:3,2:8;3:3,2:7;3:3,3:7;3:3,2:9;3:3,3:7;3:3,0:7;3:3,3:6;3:3,3:9;3:4,1:11;3:3,2:11;3:3,3:7;3:3,2:8;3:4,1:12;3:3,1:11;3:3,2:11;2:4,1:13;4:4,4:7;3:3,4:8;3:3,3:8;3:3,2:10;3:3,3:9;3:4,2:11;4:4,4:7;3:3,4:8;3:4,2:11;3:4,2:15;4:4,2:9;4:4,4:8;3:4,2:12;3:4,0:13;3:4,0:12;4:4,4:9;3:5,1:11;3:3,4:10;4:4,3:12;4:4,5:11;4:4,5:9;3:4,5:11;3:5,2:17;4:5,4:12;5:5,5:12;6:6,9:16;4:9,4:28;4:9,4:28;4:8,4:28;4:6,5:24;6:9,4:28;6:10,4:28;cos=0.986573,0.988289,0.981015,0.982984,0.980636,0.995766,0.97873,0.972698,0.975525,0.974978,0.973948,0.971909,0.951229,0.990121,0.979909,0.939029,0.939414,0.930805,0.986171,0.983316,0.985977,0.911978,0.983686,0.979402,0.907126,0.946002,0.994367,0.890721,0.995391,0.992956,0.974257,0.988818,0.975607,0.973168,0.973913,0.966949,0.991407,0.991116,0.994442,0.853197,0.964932,0.988822,0.953764,0.945119,0.97688,0.98326,0.985021,0.933136,0.972092,0.932755,0.985573,0.959166,0.979529,0.864866,0.909937,0.914172,0.903319,0.996584,0.957044,0.997349,0.996608,0.993128,0.967487,0.965309,0.964529,0.869172,0.892748,0.868593,0.94359,0.941775,0.981711,0.949645,0.981155,0.941859,0.889814,0.990533,0.905997,0.948623,0.994079,0.862032,0.971973,0.909569,0.854267,0.95817,0.853469,0.920108,0.912235,0.964784,0.979482,0.997421,0.973077,0.98253,0.927023,0.998176,0.903256,0.99353,0.933585,0.998627,0.926398,0.995675,0.945783,0.977952,0.872781,0.995038,0.976321,0.95156,0.91779,0.987758,0.915527,0.863709,0.871576,0.905174,0.993535,0.938516,0.924791,0.969715,0.998356,0.992289,0.991884,0.997574,0.851501,0.903672,0.948074,0.903975,0.967549,0.993924,0.851834,0.883989,0.994763,0.96827,0.931432,0.894284,0.984151,0.964711,0.965017,0.916759,0.963735,0.898791,0.98582,0.883449,0.850864,0.919775,0.991092,0.959565,0.877778,0.864741,0.897873,0.952596,0.960319,0.97647,0.964555,0.893424,;snr=82.0579,95.5147,58.2699,66.0145,59.2519,280.528,59.273,46.2416,52.8682,51.6687,50.1413,4.12617,29.0369,2.37095,76.8918,23.9743,24.6354,21.9976,1.48139,2.11008,121.992,17.5572,106.937,84.6912,16.8773,31.1344,0.90125,14.3145,401.629,2.58359,72.331,3.08724,4.65702,69.7137,72.1692,0.781283,0.299739,221.196,6.33445,0.301032,3.20457,185.601,1.6319,1.41515,1.82445,2.10561,0.694792,30.5186,1.44618,0.873776,6.43774,1.61396,0.99964,0.755642,1.09407,0.879562,8.68173,684.96,2.37696,739.587,4.28925,1.35564,73.6183,0.324353,67.3753,0.66359,20.0958,15.727,42.4901,0.87159,1.27597,49.2841,140.751,43.8022,21.8638,301.141,26.8975,53.2886,0.817098,1.51157,6.2152,0.751037,3.16165,1.12504,2.31428,25.6398,2.41121,96.5166,215.105,1896.86,15.8043,0.070557,10.9134,2121.38,4.47117,473.792,0.0932086,2.04485,2.05903,916.713,57.8933,176.087,1.0333,807.769,4.34789,78.2323,6.49778,5.0883,42.9049,1.16024,2.96835,38.0398,3.44598,3.00997,50.6091,136.067,3008.67,555.625,7.98567,12.9864,23.4569,39.9729,80.0848,7.88108,132.95,775.501,24.0008,32.6091,17.0016,2.23566,3.66023,37.9085,28.5188,8.00487,208.69,4.72884,28.5368,40.5977,30.1013,36.3648,6.53032,60.7774,20.1037,24.6341,36.7104,40.359,19.0864,86.423,73.6412,212.868,183.235,14.8175,;qscore=0.959949,0.962441,0.955156,0.958436,0.95078,0.973906,0.954826,0.946383,0.948822,0.948812,0.945874,0.918608,0.913186,0.93811,0.955422,0.877157,0.87879,0.855847,0.928697,0.928232,0.965035,0.803226,0.963176,0.956656,0.789072,0.90102,0.934119,0.711933,0.975037,0.937792,0.949615,0.937025,0.922101,0.928875,0.949748,0.885061,0.926494,0.970137,0.947318,0.421902,0.894297,0.966331,0.858079,0.845899,0.874652,0.926403,0.915767,0.875518,0.85671,0.788244,0.917161,0.857121,0.914969,0.388084,0.711231,0.723521,0.682615,0.97852,0.827961,0.978159,0.92953,0.907465,0.944468,0.881956,0.93891,0.376036,0.735058,0.57514,0.902154,0.727408,0.91638,0.913111,0.960182,0.888121,0.70436,0.971337,0.787833,0.903432,0.933855,0.459828,0.918461,0.576822,0.421115,0.877733,0.445541,0.813241,0.71082,0.938269,0.961348,0.982549,0.923149,0.873287,0.816102,0.982199,0.695808,0.974968,0.729193,0.940469,0.786571,0.979883,0.89695,0.960989,0.515776,0.977491,0.92346,0.918466,0.778307,0.939316,0.820126,0.372094,0.567585,0.790444,0.905317,0.834311,0.859995,0.951908,0.984074,0.975371,0.946384,0.942393,0.546303,0.798771,0.916159,0.701295,0.94335,0.978318,0.532336,0.710667,0.943811,0.854508,0.810465,0.748196,0.939116,0.888896,0.948106,0.760444,0.90949,0.756417,0.953874,0.702893,0.45964,0.849238,0.941208,0.895717,0.653942,0.624519,0.709372,0.915425,0.923128,0.957361,0.943667,0.671549,;qvalue=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"/>
+				<scanList count="1">
+					<cvParam cvRef="MS" accession="MS:1000795" name="no combination" />
+					<scan >
+						<cvParam cvRef="MS" accession="MS:1000016" name="scan start time" value="4.41005058" unitAccession="UO:0000010" unitName="second" unitCvRef="UO" />
+						<cvParam cvRef="MS" accession="MS:1000512" name="filter string" value="FTMS + p NSI Full ms2 5208.0000@hcd250.00 [500.0000-25000.0000]"/>
+						<cvParam cvRef="MS" accession="MS:1000616" name="preset scan configuration" value="0"/>
+						<cvParam cvRef="MS" accession="MS:1000927" name="ion injection time" value="199.999997756223991" unitAccession="UO:0000028" unitName="millisecond" unitCvRef="UO"/>
+						<userParam name="[Thermo Trailer Extra]Monoisotopic M/Z:" type="xsd:double" value="0.0"/>
+						<scanWindowList count="1">
+							<scanWindow>
+								<cvParam cvRef="MS" accession="MS:1000501" name="scan window lower limit" value="500" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+								<cvParam cvRef="MS" accession="MS:1000500" name="scan window upper limit" value="25000" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+							</scanWindow>
+						</scanWindowList>
+					</scan>
+				</scanList>
+				<precursorList count="1">
+					<precursor>
+						<isolationWindow>
+							<cvParam cvRef="MS" accession="MS:1000827" name="isolation window target m/z" value="5208" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+							<cvParam cvRef="MS" accession="MS:1000828" name="isolation window lower offset" value="2.5" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+							<cvParam cvRef="MS" accession="MS:1000829" name="isolation window upper offset" value="2.5" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+						</isolationWindow>
+						<selectedIonList count="1">
+							<selectedIon>
+								<cvParam cvRef="MS" accession="MS:1000744" name="selected ion m/z" value="5208" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+							</selectedIon>
+						</selectedIonList>
+						<activation>
+							<cvParam cvRef="MS" accession="MS:1000422" name="beam-type collision-induced dissociation" />
+							<cvParam cvRef="MS" accession="MS:1000045" name="collision energy" value="250.0" unitAccession="UO:0000266" unitName="electronvolt" unitCvRef="UO"/>
+							<userParam name="ms level" type="xsd:string" value="1"/>
+						</activation>
+					</precursor>
+				</precursorList>
+				<binaryDataArrayList count="2">
+					<binaryDataArray encodedLength="1624">
+						<cvParam cvRef="MS" accession="MS:1000514" name="m/z array" unitAccession="MS:1000040" unitName="m/z" unitCvRef="MS" />
+						<cvParam cvRef="MS" accession="MS:1000523" name="64-bit float" />
+						<cvParam cvRef="MS" accession="MS:1000576" name="no compression" />
+						<binary>lcoKtxCUjUDsSLinRxyOQBTSQEQGdI5AGXls4D38jkAehEMh2w2QQDeoQOrIZZBAaH8yBliykkCq3siSc/aSQG1M41JtZpNApTMKoX2ek0DbTXUYidqTQIrN56mDSpRANmOmcrPelUBuRzoGvkqWQGTeDSrjdpdAaDTz79zml0D+CVOY+CqYQEvy6YE375lAYUEucDJfmkBRHrUQLc+aQL4utPdHE5tA2BPs2ZLXm0BnahauhyOcQNiU/FKDk5xAT7VvlZzXnEDkkD2k0j+dQIPi0o/Nr51AMYZ1tubznUCi+GJWxx+eQOw/hDoV/J9ALS3sfRcgoEBDEs/BBzagQJv1gdEUWKBAVVVyPhZwoEBzN5QOIpKgQBen1LMSqKBANd+C/R/KoEBoNedNLQShQMO9ojAqPKFAMt15M+6EoUDlIyqZIeihQKT3zH06fKJAKVu+4Ekqo0D9ZGAwdiSkQMgucudzXKRAC0v+C6AGpUAnWb2LnT6lQC/sfuaqYqVAnTZR6rOUpUBit1KL8qSlQCfHX7uxzKVAuh/5Hfr2pUBECCAOxFqmQCGltLoDY6ZAaXaA9dJ+pkCpCUJ4B4GmQMl8Q23QzKZAyOBBSdzupkDTYfyv94KnQMannoD1uqdAS8bfmfLyp0B8fql0eO+oQJF6vpYlf6lA9uHu8Zm1qUAzQYGNIrepQJbBanpQYapAVFb/k7x7qkAre4qGTJmqQEmgSnOGtatAh92UX4Ltq0D2YiFR5O+rQANZZ54GFq1Ayx6q4Cs8rkBEBihD9hOvQH2aTtXzS69A6GA4kVOwr0C6TsZsQEmwQNqohq5IuLBA/90Yk07JsEDQiRdQdwKyQKq6JfSXLrNAXa7cj1WXs0Ak/0LmBGG2QN1YvXAozbZAWS6mXPPQtkB05i5QNqO3QEM3Ryk/BrhAQ0GHxTKyuEBy5sw4mL+6QDVVMVWd0LpADc6cDrRBu0B9RsFDvZi7QIeTCcLL+LtABJHdMdIJvEAVJiS34Gm8QLb+G9XnerxAm9SQPfPyvEBr/ORr9gO9QAQhvYQGZL1AtUOH6gt1vUA2NGno4729QL8RGTIh5r1AokNcuiY6vkCdGkJyLku+QEW6K4RCvL5A3mL0iksDv0BP1i/7Ypy/QPI2LVxmrb9AbVbAdT4PwECe1vJYUSTAQA1bqkLCMsBANojQadGSwED74gp41JvAQL9/DmRZv8BAmMR5AmUlwUDaSfMk7nDBQLKWD+VvecFA9lVDuvScwUAbZwhffebBQKliB4eJJsJAMS+FBogxwkAAv7xGDGDCQJiDxZ6SksJAEThaO5i1wkDL17IvGMrCQAeMr8aa0sJA+2GIC5ndwkA8mtpNHw7DQDQHlTgiF8NAChyD5KxPw0DVb8t2V1jEQGtXCmXq38RA2i26h+inxUDJngqj57TFQCleJu5ntcVA86wVewu8xUCgEVuE5r/FQFtekI5mwMVAf0I5DNDVx0DLWZ75VAHIQGU54qZcRshAcuivfBeMykC29fbhGZXKQM2hU54XoMpAWLB2yb3Dy0BTcOCLIifVQGf1L3/AHthA7fQZMgAl2EBCIkfkQCXYQPH1Vel/JdhAx2/NgoAq2ECjtHMDwSrYQA==</binary>
+					</binaryDataArray>
+					<binaryDataArray encodedLength="812">
+						<cvParam cvRef="MS" accession="MS:1000515" name="intensity array" unitAccession="MS:1000131" unitName="number of detector counts" unitCvRef="MS"/>
+						<cvParam cvRef="MS" accession="MS:1000521" name="32-bit float" />
+						<cvParam cvRef="MS" accession="MS:1000576" name="no compression" />
+						<binary>smfmQR6jMEI28hhCeKt/QoprA0JNBcFCYBnoQWgs+0G9YmtC92MHQk+FAELtlYlC+jDkQeHOfENLd3pCBlAUQpeV+kHRqNFBTLPEQr+VXULYV1VCVObUQagYt0IFJqtCoCMDQph7JkJ+OENDWLi4QTDhTEMoaxJDJfCNQobiAkMDrBlD7MruQRHsq0Lm/UVCisYfQzQMtUJxwQpDTzGjQZQ+EUIcBJJCAeEYQvwHokJukMpCfByCQlZNvUJy8htC/2jPQoVFIUKKeAVD0shdQmVo60IgsZ5CmIBiQgNCPUI2vZZCFof5QhuHYEKILwVES5rtQ05LWUP1YZFCm7ebQuPW0kKYg1FChiBVQhQtb0ITMYRC5vvBQlxYxELoTLJCdFf8QnqNUUIZahBCoJwQQ3Y1XkIQ0YtCQSmDQxKZE0KtSJtCiZKEQmV2vkIV6XtCai6kQnSZsEJkPcBCGT7EQlatu0O4V8VEDuqNQ5v/JUTj4vVCKDBzRNI/okJ9MyBEEII7Q8H/j0TcZ5tCFVMHRDWrJEOOpmZDCyFEQhrDnkMWAk5DPJ8bQzf8hEKM0J1DXJatQip69UKBPZBCjJfAQkJpHUSsjDtDhqX4Qg9iY0NMMa9EX2vNQ89TxEPT9MtETqtrQsgm1EK2lglDjjbwQg9zBEM3uDRET9dQQmeVvkK4jDVEgxavQ0w15kJAEa1Cl4msQ5smS0Qt3kdE2tjLQs2wlkPnV+ZCHOK6Q94qyEIBhItCCWtcQxWjjUQLlGNDTQe1QqQWBEPFwDhFoaKVRU+ubUV6zDZEnfM5RZjrWUU=</binary>
+					</binaryDataArray>
+				</binaryDataArrayList>
+			</spectrum>
+		</spectrumList>
+	</run>
+</mzML>
+<indexList count="1">
+	<index name="spectrum">
+		<offset idRef="controllerType=0 controllerNumber=1 scan=1">5649</offset>
+	</index>
+</indexList>
+<indexListOffset>18489</indexListOffset>
+<fileChecksum>0</fileChecksum>
+</indexedmzML>

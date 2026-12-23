@@ -8,7 +8,7 @@ from src.render.sequence_data_store import build_table, ROW_GROUP_SIZE
 from io import StringIO
 from pyopenms import AASequence
 
-from src.parse.masstable import parseFLASHTaggerOutput
+from src.parse.masstable import parseFLASHTaggerOutput, read_flashtnt_table
 from src.parse.annotator import (
     read_annotation, read_summary, group_annotation, build_fragments,
     proteoform_offset
@@ -21,6 +21,21 @@ from src.render.sequence import (
 # Many thin rows (one per tag); sort by Scan so row groups carry contiguous
 # scan ranges and per-scan pushdown can skip non-matching groups.
 TAG_ROW_GROUP_SIZE = 16384
+
+# Descriptions longer than this are cut in the protein table
+DESCRIPTION_LENGTH = 50
+
+
+def short_description(description):
+    """A protein description for the protein table: at most
+    ``DESCRIPTION_LENGTH`` characters and '...'. A missing description (a FASTA
+    header with an accession only) is ''."""
+    if description is None or (isinstance(description, float) and description != description):
+        return ''
+    description = str(description)
+    if len(description) > DESCRIPTION_LENGTH:
+        return description[:DESCRIPTION_LENGTH] + '...'
+    return description
 
 
 def _coverage_from_ranges(starts, ends, seq_len):
@@ -96,7 +111,7 @@ def _linearize_tag_df(tag_df):
     if len(split_expanded):
         split_expanded.to_csv(buf, sep='\t', index=False, header=False)
     buf.seek(0)
-    return pd.read_csv(buf, sep='\t')
+    return read_flashtnt_table(buf)
 
 
 def parseTnT(
@@ -129,9 +144,7 @@ def parseTnT(
             'DatabaseSequence' : 'sequence'
         }
     )
-    protein_df['description'] = protein_df['description'].apply(
-        lambda x: x[:50] + '...' if len(x) > 50 else x
-    )
+    protein_df['description'] = protein_df['description'].apply(short_description)
     # Not every FLASHTnT version or setting writes these columns
     for column in ['ModCount', 'ModMass', 'ModStart', 'ModEnd', 'ModID']:
         if column not in protein_df.columns:

@@ -6,6 +6,9 @@
     "Label-free_SpikeIn-0.1x_R2.mzML": "Label-free comparison",
     "Label-free_SpikeIn-1x_R1.mzML": "Label-free comparison",
     "Label-free_SpikeIn-1x_R2.mzML": "Label-free comparison",
-    "Native-identified_GapA_HCD.mzML": "Native identification"
+    "Native-identified_GapA_HCD.mzML": "Native identification",
+    "Native-complex_AqpZ-tetramer_EThcD.mzML": "Native complexes",
+    "Native-complex_GrpE-DnaK_HCD.mzML": "Native complexes",
+    "Native-complex_MDH-dimer_HCD.mzML": "Native complexes"
   }
 }

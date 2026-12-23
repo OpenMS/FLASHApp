@@ -29,6 +29,9 @@ def test_every_example_is_named_after_what_it_shows(tmp_path):
         'example_label_free_01x_r1': 'Example: label-free, spike-in 0.1x, replicate 1',
         'example_label_free_01x_r2': 'Example: label-free, spike-in 0.1x, replicate 2',
         'example_isobaric': 'Example: TMT 6-plex, deconvolution only (E. coli, ratio mix)',
+        'example_oligomer_grpe_dnak': 'Example: native complex, 2 GrpE + 1 DnaK (PDB 1DKG)',
+        'example_oligomer_mdh': 'Example: native complex, MDH dimer (PDB 3HHP)',
+        'example_oligomer_aqpz': 'Example: native complex, AqpZ tetramer (PDB 2O9G)',
     }
 
 
@@ -37,6 +40,22 @@ def test_identified_examples_open_their_sample_type_layout(tmp_path):
     assert not file_manager.result_exists('example_deconvolution', 'FTnT_parameters')
     assert sample_type.of_result(file_manager, 'example_native_identified') == sample_type.NATIVE
     assert sample_type.of_result(file_manager, 'example_lysate_identified') == sample_type.LYSATE
+
+
+def test_native_complex_examples_report_their_oligomeric_state(tmp_path):
+    file_manager = _file_manager(tmp_path)
+    expected = {
+        'example_oligomer_grpe_dnak': ('2 GRPE_ECOLI + 1 DNAK_ECOLI', {'P09372', 'P0A6Y8'}),
+        'example_oligomer_mdh': ('2 MDH_ECOLI', {'P61889'}),
+        'example_oligomer_aqpz': ('4 AQPZ_TEV', {'P60844'}),
+    }
+    for dataset_id, (result, accessions) in expected.items():
+        assert sample_type.of_result(file_manager, dataset_id) == sample_type.NATIVE
+        rows = file_manager.get_results(dataset_id, ['stoichiometry'])['stoichiometry']
+        assert rows[0]['Result'] == result
+        # Each protein of the complex has a UniProt accession, so the
+        # structure viewer can look up the PDB assemblies that hold it
+        assert accessions <= set(rows[0]['Accessions'].values())
 
 
 def test_the_label_free_example_compares_two_conditions(tmp_path):

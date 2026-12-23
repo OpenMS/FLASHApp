@@ -44,6 +44,10 @@ DEMO = REPO / 'example-data' / 'workspaces' / 'default'
 PRESETS = json.loads((REPO / 'presets.json').read_text())['flashtnt']
 INPUTS = DEMO / 'flashtnt' / 'input-files'
 DATABASE = INPUTS / 'fasta-file' / 'example_database.fasta'
+# The native complexes: E. coli proteins and decoys, the AqpZ construct named
+# by its UniProt accession (P60844) so its structures can be found
+COMPLEX_DATABASE = INPUTS / 'fasta-file' / 'native-complexes.fasta'
+COMPLEX_MS1 = INPUTS / 'oligomer-ms1'
 
 MASSIVE = 'https://massive.ucsd.edu/ProteoSAFe/DownloadResultFile?forceDownload=true&file=f.MSV000091923/peak/'
 PRIDE = 'https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/05/PXD055510/'
@@ -79,6 +83,15 @@ def sample_preset(name):
     return params
 
 
+# The settings of the native complex examples: identification with the
+# oligomeric state, b and y ions (AqpZ adds c and z), internal fragments
+NATIVE_COMPLEX = {
+    'identify': True, 'quantification': 'none', 'oligomer': True, 'few_proteins': True,
+    'FLASHTnT': {'native': True, 'ion_type': 'b\ny'},
+    'FLASHAnnotator': {'algorithm:internal_ions': 'true'},
+}
+
+
 # Each example: the input files, its analysis parameters, and the dataset id
 # and display name of every result it stores (one per run, then the
 # comparison of a label-free example).
@@ -90,8 +103,10 @@ EXAMPLES = [
     },
     {
         'files': ['Native-identified_GapA_HCD.mzML'],
-        # The Native preset (presets.json): -native, internal fragments
-        'params': {'identify': True, 'quantification': 'none', **sample_preset('Native')},
+        # The Native preset (presets.json): -native, internal fragments, and
+        # the oligomeric state of the isolated ion (a GapA tetramer)
+        'params': {'identify': True, 'quantification': 'none', 'oligomer': True,
+                   **sample_preset('Native')},
         'runs': [('example_native_identified', 'Example: native, identified (GapA)')],
     },
     {
@@ -119,6 +134,27 @@ EXAMPLES = [
         # Every protein is mixed 8:4:1, so normalizing the channels to a
         # common median would remove the very difference the example shows
         'comparison_settings': {'postproc-normalization': 'None'},
+    },
+    # Native complexes: one isolated complex ion each, fragmented, its
+    # oligomeric state reported by FLASHAnnotator (with the survey MS1 scan of
+    # the same fraction where there is one), shown with matching PDB entries
+    {
+        'files': ['Native-complex_GrpE-DnaK_HCD.mzML'],
+        'database': COMPLEX_DATABASE,
+        'params': dict(NATIVE_COMPLEX, **{'oligomer-ms1': str(COMPLEX_MS1 / '062424 - Fraction 1 - MS1 - 2.mzML')}),
+        'runs': [('example_oligomer_grpe_dnak', 'Example: native complex, 2 GrpE + 1 DnaK (PDB 1DKG)')],
+    },
+    {
+        'files': ['Native-complex_MDH-dimer_HCD.mzML'],
+        'database': COMPLEX_DATABASE,
+        'params': dict(NATIVE_COMPLEX, **{'oligomer-ms1': str(COMPLEX_MS1 / '06142024 - Fraction 3 - MS1 - 1.mzML')}),
+        'runs': [('example_oligomer_mdh', 'Example: native complex, MDH dimer (PDB 3HHP)')],
+    },
+    {
+        'files': ['Native-complex_AqpZ-tetramer_EThcD.mzML'],
+        'database': COMPLEX_DATABASE,
+        'params': dict(NATIVE_COMPLEX, FLASHTnT={'native': True, 'ion_type': 'b\ny\nc\nz'}),
+        'runs': [('example_oligomer_aqpz', 'Example: native complex, AqpZ tetramer (PDB 2O9G)')],
     },
 ]
 
@@ -324,7 +360,7 @@ def main():
             if comparison is not None:
                 rename(cache, comparison, *example['comparison'])
                 # The comparison names the runs it was made from by their new ids
-                file_manager = FileManager(workspace / 'flashtnt', cache)
+                file_manager = FileManager(workspace / 'flashtnt', cache_path=cache)
                 new_ids = {old: entry[0] for old, entry in zip(run_ids, example['runs']) if entry}
                 manifest = file_manager.get_results(example['comparison'][0], ['quant_manifest'])['quant_manifest']
                 sources = manifest.get('sources', {})

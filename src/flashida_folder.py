@@ -178,7 +178,8 @@ def adopt_embedded(runs: list, folder) -> tuple:
             write(folder, match, method)
             contents[match] = method
             written.append(match)
-        out.append({'name': run.get('name', ''), 'method_file': match})
+        out.append({**{k: v for k, v in run.items() if k not in ('method', 'preset')},
+                    'name': run.get('name', ''), 'method_file': match})
     return out, written
 
 
