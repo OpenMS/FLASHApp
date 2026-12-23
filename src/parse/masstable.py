@@ -259,6 +259,10 @@ def _compute_peak_cells(payload):
     return sig_cells, noisy_cells
 
 
+class NoDeconvolvedSpectra(ValueError):
+    """FLASHDeconv wrote no deconvolved spectrum for a run."""
+
+
 def parseFLASHDeconvOutput(annotated, deconvolved, file_manager, dataset_id,
                            deconv_tag='deconv_dfs', anno_tag='anno_dfs', logger=None):
     """Stream-write deconv_dfs and anno_dfs parquets via file_manager; return the
@@ -274,6 +278,11 @@ def parseFLASHDeconvOutput(annotated, deconvolved, file_manager, dataset_id,
     MzMLFile().load(str(Path(annotated)), annotated_exp)
     MzMLFile().load(str(Path(deconvolved)), deconvolved_exp)
 
+    if deconvolved_exp.size() == 0:
+        raise NoDeconvolvedSpectra(
+            f'FLASHDeconv found no spectrum to deconvolve in {Path(annotated).name}: '
+            'the file has none of the MS levels it deconvolves (MS1 and MS2 by default).'
+        )
     # Pre-scan first deconvolved spectrum to discover the scoremap key set.
     first_parsed = _parse_deconv_meta(deconvolved_exp[0].getMetaValue('DeconvMassInfo'))
     scoremap_keys_ordered = list(first_parsed['scores'].keys())

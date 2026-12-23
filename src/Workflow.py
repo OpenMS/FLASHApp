@@ -15,6 +15,7 @@ from src import analysis, sample_type
 from src.quant import isobaric
 from src.parse.tnt import parseTnT
 from src.parse.deconv import parseDeconv
+from src.parse.masstable import NoDeconvolvedSpectra
 from src.parse import stoichiometry
 from src.parse.tolerance import deconvolved_tolerance
 from src.quant.run import (
@@ -745,6 +746,15 @@ class TopDownWorkflow(WorkflowManager):
             except Exception as error:  # pylint: disable=broad-except
                 self.logger.log(f'The MS1 peaks of {basename(str(ms1))} could not be kept: {error}')
 
+    def _drop_run(self, dataset_id, folder_path):
+        """Remove what a run left out of the results had stored so far."""
+        try:
+            self.file_manager.remove_results(dataset_id)
+        except Exception:  # pylint: disable=broad-except
+            pass
+        if exists(folder_path):
+            rmtree(folder_path, ignore_errors=True)
+
     def _parse(self, dataset_id, identify):
         """Turn the stored outputs of a run into the Viewer's tables."""
         results = self.file_manager.get_results(dataset_id, ['out_deconv_mzML', 'anno_annotated_mzML'])
@@ -880,6 +890,7 @@ class TopDownWorkflow(WorkflowManager):
         samples = design_of(self.workflow_dir, self.params.get('mzML-files', []), in_mzmls)
         dataset_ids = []
         errors = []
+        left_out = []
         # Process files in sequence
         for index, in_mzml in enumerate(in_mzmls):
             try:
@@ -943,10 +954,18 @@ class TopDownWorkflow(WorkflowManager):
                     # Remove temporary folder
                     rmtree(folder_path)
                     dataset_ids.append(dataset_id)
+            except NoDeconvolvedSpectra as e:
+                # A run without spectra to deconvolve is left out; the others go on
+                self.logger.log(f'{e} The run is left out.')
+                self._drop_run(dataset_id, folder_path)
+                left_out.append(current_base)
             except Exception as e:
                 errors.append(e)
         if errors:
             raise ExceptionGroup("Errors during processing", errors)
+        if left_out and not dataset_ids and not reused:
+            self.logger.log('No run had spectra to deconvolve.')
+            return False
         if identify:
             self._prepare_go_terms(dataset_ids)
 
