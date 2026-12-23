@@ -43,6 +43,7 @@ from src.render import (
     prsm_data, prsm_overview, qc_data, validation_data,
 )
 from src.render.cache_dirs import build_lock, insight_cache_dir
+from src.workflow.annotations import annotating
 from src.render.fragmentation import mzml_scan_methods
 from src.quant import isobaric
 from src.common.plot_style import PEAK, PICKED, spectrum_styling
@@ -1818,7 +1819,9 @@ def render_grid(
             for row_index, row in enumerate(layout_info_per_exp):
                 columns = st.columns(len(row))
                 for col_index, (col, comp_name) in enumerate(zip(columns, row)):
-                    with col:
+                    # Inside the Viewer's annotation block of this dataset, each
+                    # component keeps its labels and notes in a folder of its own
+                    with col, annotating(None, comp_name):
                         _render_cell(
                             comp_name, file_manager, selected_data, tool, state_manager,
                             f'{grid_key}_{row_index}_{col_index}', on_missing,
