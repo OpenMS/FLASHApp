@@ -216,22 +216,23 @@ def parseDeconv(
     logger.log("100.0 %", level=2)
 
 
-def fdr_density_distribution(df):
+def _density(scores):
+    """The Qscore density on 200 points; empty for fewer than two distinct scores,
+    which a kernel density cannot be estimated from."""
     from scipy.stats import gaussian_kde  # imported here: scipy.stats takes half a second to import
 
-    # Find density targets
-    target_qscores = df[df['TargetDecoyType'] == 0]['Qscore'].dropna()
-    x_target = np.linspace(target_qscores.min(), target_qscores.max(), 200)
-    kde_target = gaussian_kde(target_qscores)
-    density_target = pd.DataFrame({'x': x_target, 'y': kde_target(x_target)})
+    scores = scores.dropna()
+    if scores.nunique() < 2:
+        return pd.DataFrame({'x': pd.Series(dtype=float), 'y': pd.Series(dtype=float)})
+    x = np.linspace(scores.min(), scores.max(), 200)
+    try:
+        y = gaussian_kde(scores)(x)
+    except np.linalg.LinAlgError:
+        return pd.DataFrame({'x': pd.Series(dtype=float), 'y': pd.Series(dtype=float)})
+    return pd.DataFrame({'x': x, 'y': y})
 
-    # Find density decoys (if present)
-    decoy_qscores = df[df['TargetDecoyType'] > 0]['Qscore'].dropna()
-    if len(decoy_qscores) > 0:
-        x_decoy = np.linspace(decoy_qscores.min(), decoy_qscores.max(), 200)
-        kde_decoy = gaussian_kde(decoy_qscores)
-        density_decoy = pd.DataFrame({'x': x_decoy, 'y': kde_decoy(x_decoy)})
-    else:
-        density_decoy = pd.DataFrame(columns=['x', 'y'])
 
-    return density_target, density_decoy
+def fdr_density_distribution(df):
+    """Densities of the target and the decoy Qscores (a frame may be empty)."""
+    return (_density(df[df['TargetDecoyType'] == 0]['Qscore']),
+            _density(df[df['TargetDecoyType'] > 0]['Qscore']))
