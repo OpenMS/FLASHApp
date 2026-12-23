@@ -1,0 +1,235 @@
+"""Record one scenario of tools/reanalysis/scenarios.yaml against a FLASHApp instance.
+
+    python tools/reanalysis/record.py explore-examples --url http://localhost:8501
+    python tools/reanalysis/record.py PXD074730 --url https://flashapp-reanalysis.webapps.openms.de
+
+Writes to ``<out>/<scenario>/``: ``frames/`` (the whole session as a screencast,
+JPEG frames with their times in ``frames.json``), ``events.json``
+(every step with its start, end and latency, in seconds from the start),
+``latency.json`` (the timed actions only) and ``shots/`` (a screenshot after each
+step). ``cut.py`` turns the folder into a summary video, ``report.py`` folds
+many folders into one latency report.
+
+A scenario is a list of steps, each a one-key mapping:
+
+    chapter: Describe experiment          # a title card in the summary video
+    open: /TopDownViewer                  # a page of the app (workspace added)
+    menu: Explore results                 # a menu entry
+    pride: {accession: PXD074730, files: "*.raw", limit: 6}
+    browse: MS data                       # open the Browse dialog of that field
+    pick: [file names]                    # files of the MS data field
+    checkbox: {label: Identify proteoforms, on: true}
+    select: {label: Protein database, option: "human.fasta"}
+    segment: Label-free                   # a segmented control of the page
+    run: {name: run name, timeout: 21600} # Run analysis, then wait for the run
+    experiment: label of a result         # the Viewer's experiment selector
+    view: Identification                  # a view of the view bar
+    row: {table: Proteoforms of the compared runs, n: 1}
+    button: Edit comparison
+    shot: what the screenshot shows       # a full-page screenshot
+    pause: 2                              # seconds, for the viewer of the video
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import fnmatch
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+import yaml
+from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, str(Path(__file__).parent))
+from browser import Driver, Event, Recording, Screencast  # noqa: E402
+
+HERE = Path(__file__).parent
+CHROMIUM = os.environ.get("CHROMIUM") or (
+    "/opt/pw-browsers/chromium" if Path("/opt/pw-browsers/chromium").exists() else None)
+SIZE = {"width": 1600, "height": 1000}
+
+
+def load(name: str, path: Path = HERE / "scenarios.yaml") -> dict:
+    scenarios = yaml.safe_load(path.read_text())["scenarios"]
+    if name not in scenarios:
+        raise SystemExit(f"no scenario {name!r}; known: {', '.join(scenarios)}")
+    return scenarios[name]
+
+
+class Session:
+    """Runs the steps of one scenario on a Driver."""
+
+    def __init__(self, d: Driver, base: str, workspace: str):
+        self.d, self.base, self.workspace = d, base.rstrip("/"), workspace
+
+    def url(self, path: str) -> str:
+        sep = "&" if "?" in path else "?"
+        return f"{self.base}{path}{sep}workspace={self.workspace}"
+
+    def text(self) -> str:
+        return " ".join(f.evaluate("() => document.body ? document.body.innerText : ''")
+                        for f in self.d.page.frames if not f.is_detached())
+
+    # -- steps ---------------------------------------------------------
+    def step(self, kind: str, arg) -> None:
+        getattr(self, f"do_{kind}")(arg)
+
+    def do_chapter(self, title):
+        self.d.phase = title
+        self.d.chapter(title)
+
+    def do_open(self, path):
+        self.d.open(self.url(path), label=f"Open {path}")
+
+    def do_menu(self, title):
+        self.d.menu(title)
+
+    def do_view(self, name):
+        self.d.view(name)
+
+    def do_experiment(self, label):
+        self.d.experiment(label)
+
+    def do_row(self, arg):
+        self.d.table_row(arg["table"], int(arg.get("n", 1)) - 1)
+
+    def do_button(self, name):
+        self.d.button(name)
+
+    def do_segment(self, option):
+        self.d.segment(option)
+
+    def do_checkbox(self, arg):
+        self.d.checkbox(arg["label"], bool(arg.get("on", True)))
+
+    def do_select(self, arg):
+        self.d.selectbox(arg["label"], arg["option"])
+
+    def do_shot(self, label):
+        self.d.screenshot(label)
+
+    def do_pause(self, seconds):
+        time.sleep(float(seconds))
+
+    def do_browse(self, field):
+        self.d.button("📂 Browse")
+        self.d.page.get_by_role("dialog").first.wait_for()
+
+    def do_pick(self, names):
+        box = self.d.page.get_by_label("MS data").first
+        for name in names:
+            self.d.timed(f"Pick {name}", lambda n=name: (
+                box.click(), self.d.page.get_by_role("option", name=n).first.click()),
+                shot=False)
+
+    def do_pride(self, arg):
+        """Import files of a PRIDE dataset through the Browse dialog."""
+        page, d = self.d.page, self.d
+        dialog = page.get_by_role("dialog").first
+        if not dialog.is_visible():
+            self.do_browse("MS data")
+        d.timed("Tab: Import from PRIDE",
+                lambda: dialog.get_by_role("tab", name=re.compile("PRIDE")).click())
+        field = dialog.get_by_role("textbox").first
+        d.timed(f"Look up {arg['accession']}", lambda: (
+            field.fill(arg["accession"]),
+            dialog.get_by_role("button", name="Look up").click()), timeout=300)
+        pattern, limit = arg.get("files"), arg.get("limit")
+        if pattern or limit:
+            self._choose_files(dialog, pattern, limit)
+        d.timed("Start import", lambda: dialog.get_by_role(
+            "button", name=re.compile(r"^Import \d+ file")).click())
+        d.wait_for(f"Import {arg['accession']}",
+                   lambda: re.search(r"\d+ file\(s\) imported", self.text()) is not None,
+                   timeout=float(arg.get("timeout", 4 * 3600)), every=10)
+        d.screenshot(f"Imported {arg['accession']}")
+
+    def _choose_files(self, dialog, pattern, limit):
+        """Untick the rows of the file table that are not wanted."""
+        frame = next(f for f in self.d.page.frames
+                     if f.locator(".tabulator-row").count() and "File" in
+                     f.evaluate("() => document.body.innerText"))
+        rows = frame.locator(".tabulator-row")
+        kept = 0
+        for i in range(rows.count()):
+            row = rows.nth(i)
+            name = row.locator(".tabulator-cell").nth(1).inner_text().strip()
+            want = (not pattern or fnmatch.fnmatch(name, pattern)) and \
+                (limit is None or kept < int(limit))
+            box = row.locator("input[type=checkbox]")
+            if box.count() and box.is_checked() != want:
+                box.click()
+            kept += want
+
+    def do_run(self, arg):
+        arg = arg or {}
+        page, d = self.d.page, self.d
+        if arg.get("name"):
+            page.get_by_placeholder(re.compile("name", re.I)).first.fill(arg["name"])
+        d.button("Run analysis", exact=True)
+        d.wait_for(f"Run {arg.get('name', '')}".strip(), self._run_done,
+                   timeout=float(arg.get("timeout", 6 * 3600)), every=15)
+        d.screenshot("Run finished")
+
+    def _run_done(self) -> bool:
+        text = self.text()
+        return any(s in text for s in (
+            "Workflow completed successfully", "Status: Failed", "Status: Error",
+            "Status: Cancelled"))
+
+
+def record(name: str, base: str, workspace: str, out: Path, headed: bool = False) -> Path:
+    spec = load(name)
+    folder = Path(out, name)
+    folder.mkdir(parents=True, exist_ok=True)
+    workspace = spec.get("workspace", workspace)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROMIUM, headless=not headed)
+        ctx = browser.new_context(viewport=SIZE)
+        page = ctx.new_page()
+        rec = Recording(name)
+        cast = Screencast(page, rec, Path(folder, "frames"))
+        d = Driver(page, rec, Path(folder, "shots"), phase="")
+        s = Session(d, base, workspace)
+        failed = ""
+        try:
+            for step in spec["steps"]:
+                (kind, arg), = step.items()
+                s.step(kind, arg)
+        except Exception as exc:  # keep what was recorded so far
+            failed = f"{type(exc).__name__}: {exc}"
+            d.screenshot("Failed here")
+            rec.events.append(Event(d.phase, "error", rec.now(), rec.now(), 0.0,
+                                    "error", note=failed[:500]))
+        page.wait_for_timeout(1000)
+        cast.stop()
+        ctx.close()
+        browser.close()
+    rec.save(folder)
+    actions = [e.__dict__ for e in rec.events if e.kind == "action"]
+    Path(folder, "latency.json").write_text(json.dumps(
+        {"scenario": name, "base": base, "failed": failed, "actions": actions}, indent=1))
+    print(f"{name}: {len(actions)} actions, {len(cast.frames)} frames in {folder}"
+          + (f", FAILED: {failed}" if failed else ""))
+    return folder
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("scenario")
+    ap.add_argument("--url", default="http://localhost:8501")
+    ap.add_argument("--workspace", default=None,
+                    help="workspace name; default: reanalysis-<scenario>")
+    ap.add_argument("--out", type=Path, default=Path("reanalysis-out"))
+    ap.add_argument("--headed", action="store_true")
+    a = ap.parse_args()
+    ws = a.workspace or re.sub(r"[^a-z0-9-]", "-", f"reanalysis-{a.scenario}".lower())
+    record(a.scenario, a.url, ws, a.out, a.headed)
+
+
+if __name__ == "__main__":
+    main()

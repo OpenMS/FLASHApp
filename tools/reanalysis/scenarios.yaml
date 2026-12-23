@@ -1,0 +1,126 @@
+# Scenarios for record.py. Each is a list of steps (see record.py for the step
+# kinds). "explore-examples" needs nothing but the example workspace and is the
+# routine latency test; the PXD scenarios reanalyse one PRIDE dataset each.
+#
+# Fields besides steps:
+#   workspace  workspace to use (default reanalysis-<scenario>)
+#   workflow   identification | tmt | lfq | native | viewer
+#   title      title card of the summary video (default: the scenario name)
+#   paper      what the paper reports and the summary video compares against
+#   needs      settings still to be confirmed before the scenario can run
+
+budgets:
+  # Seconds a user may wait for an action before report.py flags it. The goal
+  # is no perceptible wait in the Viewer; these are the current bars.
+  default: 1.0
+  "Open *": 3.0
+  "View: *": 1.0
+  "choose experiment: *": 1.5
+  "* row *": 0.5
+
+scenarios:
+  explore-examples:
+    title: "Exploring the example results"
+    workspace: default
+    workflow: viewer
+    paper: The routine latency test on the example workspace
+    steps:
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: Identification
+      - view: "QC: label-free"
+      - view: Quantification
+      - row: {table: Proteoforms of the compared runs, n: 2}
+      - row: {table: Proteoforms of the compared runs, n: 3}
+      - chapter: Switch experiments
+      - experiment: "Example: TMT comparison (8x vs 4x vs 1x)"
+      - view: "QC: TMT, iTRAQ"
+      - view: Quantification
+      - experiment: "Example: native, identified (GapA)"
+      - view: Native
+      - experiment: "Example: deconvolution only (protein mix, LC-MS)"
+      - experiment: "Example: native complex, MDH dimer (PDB 3HHP)"
+      - experiment: "Example: label-free comparison (spike-in 1x vs 0.1x)"
+      - shot: Back at the label-free comparison
+
+  PXD074730:
+    title: "PXD074730: TMT-labelled proteoforms"
+    workflow: tmt
+    paper: Reporter ratios of the TMT-labelled standards after PTCR
+    needs: [plex and channel table, which runs form one labelled set]
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD074730, files: "*.raw"}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: false}
+      - segment: Isobaric labels (TMT, iTRAQ)
+      - shot: Settings for the TMT runs
+      - chapter: Run analysis
+      - run: {name: PXD074730 TMT}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: "QC: TMT, iTRAQ"
+      - view: Quantification
+      - shot: Reporter ratios
+
+  PXD059108:
+    title: "PXD059108: yeast proteoforms across labs"
+    workflow: identification
+    paper: Proteoforms per lab and their overlap between labs (CE-MS, yeast)
+    needs: [yeast FASTA (UniProt UP000002311), which labs' runs to start with]
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD059108, files: "*.raw", limit: 6}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: true}
+      - segment: Cell lysate or complex mixture
+      - shot: Settings for the CE-MS runs
+      - chapter: Run analysis
+      - run: {name: PXD059108 six runs}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: Lysate
+      - shot: Identified proteoforms
+
+  PXD051505:
+    title: "PXD051505: ageing mouse heart, label-free"
+    workflow: lfq
+    paper: Proteoforms changed between young and old mouse hearts
+    needs: [mouse FASTA (UniProt UP000000589), young/old groups of the 12 runs]
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD051505, files: "*.raw"}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: true}
+      - segment: Cell lysate or complex mixture
+      - segment: "Label-free: compare runs"
+      - shot: Settings and groups
+      - chapter: Run analysis
+      - run: {name: PXD051505 young vs old}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: Quantification
+      - view: "QC: label-free"
+      - shot: Changed proteoforms
+
+  PXD068962:
+    title: "PXD068962: native complexes"
+    workflow: native
+    paper: Masses of native complexes (CZE-MS, E. coli)
+    needs: []
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD068962, files: "*.raw"}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: false}
+      - segment: Native or purified proteins
+      - chapter: Run analysis
+      - run: {name: PXD068962 native}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: Native
+      - shot: Native masses
