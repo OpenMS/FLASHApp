@@ -302,10 +302,15 @@ class Driver:
 
     def checkbox(self, label: str, on: bool) -> Event | None:
         box = self.page.get_by_role("checkbox", name=label)
-        if box.is_checked() == on:
-            return None
-        return self.timed(f"{label}: {'on' if on else 'off'}",
-                          lambda: box.locator("..").click())
+        ev = None
+        # A rerun still under way can turn the box back; look again after it.
+        for _ in range(3):
+            self.page.wait_for_timeout(1000)
+            if box.is_checked() == on:
+                return ev
+            ev = self.timed(f"{label}: {'on' if on else 'off'}",
+                            lambda: box.locator("..").click())
+        return ev
 
     def selectbox(self, label: str, option: str) -> Event:
         def act():

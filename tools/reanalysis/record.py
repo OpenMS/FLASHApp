@@ -249,6 +249,7 @@ class Session:
                        timeout=float(arg.get("timeout", 4 * 3600)), every=10)
             d.screenshot(f"Imported {arg['accession']}")
             self._close_dialog()
+            self._select_imported(arg["accession"])
             return
         field = dialog.get_by_role("textbox").first
         d.timed(f"Look up {arg['accession']}", lambda: (
@@ -264,6 +265,16 @@ class Session:
                    timeout=float(arg.get("timeout", 4 * 3600)), every=10)
         d.screenshot(f"Imported {arg['accession']}")
         self._close_dialog()
+        self._select_imported(arg["accession"])
+
+    def _select_imported(self, accession: str):
+        """Pick the imported runs: the folder the import put them in."""
+        page = self.d.page
+        page.wait_for_timeout(1500)
+        if "Select the MS data to analyse" not in self.text():
+            return
+        pill = page.get_by_role("button", name=re.compile(rf"{re.escape(accession)}\b")).first
+        self.d.timed(f"Folder {accession}", lambda: pill.click())
 
     def _close_dialog(self):
         """Close the Browse dialog, which stays open after an import."""
