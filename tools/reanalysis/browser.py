@@ -235,7 +235,31 @@ class Driver:
 
     # -- actions -------------------------------------------------------
     def open(self, url: str, label: str = "Open page") -> Event:
-        return self.timed(label, lambda: self.page.goto(url), timeout=600)
+        ev = self.timed(label, lambda: self.page.goto(url), timeout=600)
+        self.decline_tracking()
+        return ev
+
+    def decline_tracking(self, wait: float = 5.0) -> bool:
+        """Answer the tracking consent banner of an online site with "I decline".
+
+        The banner (a component frame) covers the page until it is answered,
+        once per session; a site without analytics never shows it. Not timed:
+        it is not part of what a scenario measures, and recordings never count
+        as visits.
+        """
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            for frame in self.page.frames:
+                button = frame.get_by_role("button", name="I decline")
+                try:
+                    if button.count() and button.first.is_visible():
+                        button.first.click()
+                        self.page.wait_for_timeout(1000)
+                        return True
+                except Exception:  # a frame that went away while looking
+                    continue
+            self.page.wait_for_timeout(250)
+        return False
 
     def menu(self, title: str) -> Event:
         nav = self.page.locator('[data-testid="stSidebarNav"]')
@@ -257,8 +281,20 @@ class Driver:
     def view(self, name: str) -> Event:
         """Open a view of the view bar (a component frame of its own)."""
         def act():
-            frame = next(f for f in self.page.frames if "view_bar" in f.url)
-            frame.get_by_text(name, exact=True).first.click()
+            # The bar is a component frame that may still be loading after the
+            # page settled; waiting for it counts as part of this action.
+            deadline = time.time() + 60
+            while True:
+                frame = next((f for f in self.page.frames
+                              if "view_bar" in f.url), None)
+                if frame is not None:
+                    target = frame.get_by_text(name, exact=True).first
+                    if target.count():
+                        break
+                if time.time() > deadline:
+                    raise TimeoutError(f"no view bar with the view {name!r}")
+                self.page.wait_for_timeout(200)
+            target.click()
         return self.timed(f"View: {name}", act)
 
     def experiment(self, label: str, field: str = "choose experiment") -> Event:
