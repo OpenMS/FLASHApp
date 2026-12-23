@@ -51,3 +51,30 @@ def test_plan_keeps_clicks_real_time_and_speeds_up_waits():
     assert action.speed == 1 and action.src_start <= 605.0
     assert action.latency > action.budget
     assert segs[0].kind == "card" and segs[1].card[0] == "Run analysis"
+
+
+def _record():
+    pytest.importorskip("playwright")
+    import record  # noqa: E402
+    return record
+
+
+def test_file_patterns_match_one_or_several():
+    record = _record()
+    assert record.matches("Mix_bLacLys_MS1.raw", "Mix_bLacLys_*.raw")
+    assert record.matches("BSA_highres_MS1.raw", ["Mix_bLacBSA_*.raw", "BSA_highres_MS1.raw"])
+    assert not record.matches("Lysozyme_MS1.raw", "Mix_*.raw")
+    assert record.matches("anything.raw", None)
+
+
+def test_every_step_has_an_action_and_every_scenario_its_sources():
+    record = _record()
+    import yaml
+    spec = yaml.safe_load((Path(cut.__file__).parent / "scenarios.yaml").read_text())
+    for name, scenario in spec["scenarios"].items():
+        for step in scenario["steps"]:
+            (kind,) = step
+            assert hasattr(record.Session, f"do_{kind}"), (name, kind)
+        if name != "explore-examples":
+            assert scenario.get("sources"), name
+            assert "needs" not in scenario, name

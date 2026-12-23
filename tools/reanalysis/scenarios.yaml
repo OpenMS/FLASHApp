@@ -7,7 +7,8 @@
 #   workflow   identification | tmt | lfq | native | viewer
 #   title      title card of the summary video (default: the scenario name)
 #   paper      what the paper reports and the summary video compares against
-#   needs      settings still to be confirmed before the scenario can run
+#   sources    where each setting of the scenario comes from (paper, PRIDE
+#              protocol, SDRF, file names); an open point says "not stated"
 
 budgets:
   # Seconds a user may wait for an action before report.py flags it. The goal
@@ -43,42 +44,175 @@ scenarios:
       - experiment: "Example: label-free comparison (spike-in 1x vs 0.1x)"
       - shot: Back at the label-free comparison
 
-  PXD074730:
-    title: "PXD074730: TMT-labelled proteoforms"
+  PXD074730-lysozyme:
+    title: "PXD074730: TMT-labelled lysozyme"
     workflow: tmt
-    paper: Reporter ratios of the TMT-labelled standards after PTCR
-    needs: [plex and channel table, which runs form one labelled set]
+    paper: Lysozyme labelled in channels 128 and 130 at 1:1, MS2 and PTCR-MS3 (Fig 1)
+    sources:
+      - "Labels: iodoTMT sixplex, only channels 128 and 130 used (PRIDE sample protocol; paper doi:10.1021/jasms.6c00060, Methods)"
+      - "Plex in FLASHApp: TMT 6-plex, the reporter masses of the sixplex"
+      - "Expected 128:130 ratios: lysozyme 1:1, BSA 2:1, beta-lactoglobulin 1:2 (paper, Methods)"
+      - "Run sets: file name prefixes Lysozyme_, Mix_bLacLys_, Mix_bLacBSA_ and BSA_highres_ match the standards of paper Figs 1, 2 and 3"
+      - "Sample and condition names of channels 128 and 130: not stated; one condition per channel so the ratio is tested"
+      - "Identification off: the paper deconvolves only (direct infusion of known standards)"
     steps:
       - chapter: Import from PRIDE
       - open: /TopDownConfigure
-      - pride: {accession: PXD074730, files: "*.raw"}
+      - pride: {accession: PXD074730, files: "Lysozyme_*.raw"}
       - chapter: Describe experiment
       - checkbox: {label: Identify proteoforms, on: false}
+      - segment: Native or purified proteins
       - segment: Isobaric labels (TMT, iTRAQ)
+      - select: {label: Labels, option: TMT 6-plex}
+      - tab: Samples and groups
+      - channels:
+          "128": {sample: Mix 128, condition: "128"}
+          "130": {sample: Mix 130, condition: "130"}
       - shot: Settings for the TMT runs
       - chapter: Run analysis
-      - run: {name: PXD074730 TMT}
+      - run: {name: PXD074730 lysozyme}
       - chapter: Explore results
       - open: /TopDownViewer
       - view: "QC: TMT, iTRAQ"
       - view: Quantification
       - shot: Reporter ratios
 
-  PXD059108:
-    title: "PXD059108: yeast proteoforms across labs"
-    workflow: identification
-    paper: Proteoforms per lab and their overlap between labs (CE-MS, yeast)
-    needs: [yeast FASTA (UniProt UP000002311), which labs' runs to start with]
+  PXD074730-blac-lys:
+    title: "PXD074730: beta-lactoglobulin and lysozyme"
+    workflow: tmt
+    paper: Mixture of beta-lactoglobulin (1:2) and lysozyme (1:1); HCD-MS2 of the overlapping precursor gives 0.8:1, PTCR-MS3 the expected ratios (Fig 2)
+    sources:
+      - "Labels: iodoTMT sixplex, only channels 128 and 130 used (PRIDE sample protocol; paper doi:10.1021/jasms.6c00060, Methods)"
+      - "Plex in FLASHApp: TMT 6-plex, the reporter masses of the sixplex"
+      - "Expected 128:130 ratios: lysozyme 1:1, BSA 2:1, beta-lactoglobulin 1:2 (paper, Methods)"
+      - "Run sets: file name prefixes Lysozyme_, Mix_bLacLys_, Mix_bLacBSA_ and BSA_highres_ match the standards of paper Figs 1, 2 and 3"
+      - "Sample and condition names of channels 128 and 130: not stated; one condition per channel so the ratio is tested"
+      - "Identification off: the paper deconvolves only (direct infusion of known standards)"
     steps:
       - chapter: Import from PRIDE
       - open: /TopDownConfigure
-      - pride: {accession: PXD059108, files: "*.raw", limit: 6}
+      - pride: {accession: PXD074730, files: "Mix_bLacLys_*.raw"}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: false}
+      - segment: Native or purified proteins
+      - segment: Isobaric labels (TMT, iTRAQ)
+      - select: {label: Labels, option: TMT 6-plex}
+      - tab: Samples and groups
+      - channels:
+          "128": {sample: Mix 128, condition: "128"}
+          "130": {sample: Mix 130, condition: "130"}
+      - shot: Settings for the TMT runs
+      - chapter: Run analysis
+      - run: {name: PXD074730 lys}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: "QC: TMT, iTRAQ"
+      - view: Quantification
+      - shot: Reporter ratios
+
+  PXD074730-blac-bsa:
+    title: "PXD074730: beta-lactoglobulin and BSA"
+    workflow: tmt
+    paper: Mixture of beta-lactoglobulin (1:2) and BSA (2:1) (Fig 3)
+    sources:
+      - "Labels: iodoTMT sixplex, only channels 128 and 130 used (PRIDE sample protocol; paper doi:10.1021/jasms.6c00060, Methods)"
+      - "Plex in FLASHApp: TMT 6-plex, the reporter masses of the sixplex"
+      - "Expected 128:130 ratios: lysozyme 1:1, BSA 2:1, beta-lactoglobulin 1:2 (paper, Methods)"
+      - "Run sets: file name prefixes Lysozyme_, Mix_bLacLys_, Mix_bLacBSA_ and BSA_highres_ match the standards of paper Figs 1, 2 and 3"
+      - "Sample and condition names of channels 128 and 130: not stated; one condition per channel so the ratio is tested"
+      - "Identification off: the paper deconvolves only (direct infusion of known standards)"
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD074730, files: ["Mix_bLacBSA_*.raw", "BSA_highres_MS1.raw"]}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: false}
+      - segment: Native or purified proteins
+      - segment: Isobaric labels (TMT, iTRAQ)
+      - select: {label: Labels, option: TMT 6-plex}
+      - tab: Samples and groups
+      - channels:
+          "128": {sample: Mix 128, condition: "128"}
+          "130": {sample: Mix 130, condition: "130"}
+      - shot: Settings for the TMT runs
+      - chapter: Run analysis
+      - run: {name: PXD074730 bsa}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: "QC: TMT, iTRAQ"
+      - view: Quantification
+      - shot: Reporter ratios
+
+  PXD059108-group12:
+    title: "PXD059108: yeast proteoforms, group 12"
+    workflow: identification
+    paper: Proteoforms of group 12's triplicate, one of the four in the lab overlap (Fig 4b)
+    sources:
+      - "Database: UniProt UP000002311 (S. cerevisiae S288C), all 6735 entries (PRIDE data protocol)"
+      - "Groups to files: the msalign file names in the Group result tables (Group*.xlsx) on PRIDE"
+      - "Groups in the lab overlap (Fig 4b): 1, 2, 3 and 12 (paper doi:10.1002/anie.202518366)"
+      - "Lab names behind the group numbers: not stated"
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD059108, files: "UA_WuLab_Yeast_Run*.raw"}
       - chapter: Describe experiment
       - checkbox: {label: Identify proteoforms, on: true}
       - segment: Cell lysate or complex mixture
-      - shot: Settings for the CE-MS runs
+      - database: {search: "559292", proteome: UP000002311, proteins: all}
+      - shot: Settings for the yeast runs
       - chapter: Run analysis
-      - run: {name: PXD059108 six runs}
+      - run: {name: PXD059108-group12}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: Lysate
+      - shot: Identified proteoforms
+
+  PXD059108-group2:
+    title: "PXD059108: yeast proteoforms, group 2"
+    workflow: identification
+    paper: Proteoforms of group 2's triplicate (Fig 4b)
+    sources:
+      - "Database: UniProt UP000002311 (S. cerevisiae S288C), all 6735 entries (PRIDE data protocol)"
+      - "Groups to files: the msalign file names in the Group result tables (Group*.xlsx) on PRIDE"
+      - "Groups in the lab overlap (Fig 4b): 1, 2, 3 and 12 (paper doi:10.1002/anie.202518366)"
+      - "Lab names behind the group numbers: not stated"
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD059108, files: "20220714_Yeast_Amicon0712_*.raw"}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: true}
+      - segment: Cell lysate or complex mixture
+      - database: {search: "559292", proteome: UP000002311, proteins: all}
+      - shot: Settings for the yeast runs
+      - chapter: Run analysis
+      - run: {name: PXD059108-group2}
+      - chapter: Explore results
+      - open: /TopDownViewer
+      - view: Lysate
+      - shot: Identified proteoforms
+
+  PXD059108-group3:
+    title: "PXD059108: yeast proteoforms, group 3 (CE-MS)"
+    workflow: identification
+    paper: Proteoforms of group 3's CE-MS triplicate (Fig 4b)
+    sources:
+      - "Database: UniProt UP000002311 (S. cerevisiae S288C), all 6735 entries (PRIDE data protocol)"
+      - "Groups to files: the msalign file names in the Group result tables (Group*.xlsx) on PRIDE"
+      - "Groups in the lab overlap (Fig 4b): 1, 2, 3 and 12 (paper doi:10.1002/anie.202518366)"
+      - "Lab names behind the group numbers: not stated"
+    steps:
+      - chapter: Import from PRIDE
+      - open: /TopDownConfigure
+      - pride: {accession: PXD059108, files: "BFSCap_otherCE_*.raw"}
+      - chapter: Describe experiment
+      - checkbox: {label: Identify proteoforms, on: true}
+      - segment: Cell lysate or complex mixture
+      - database: {search: "559292", proteome: UP000002311, proteins: all}
+      - shot: Settings for the yeast runs
+      - chapter: Run analysis
+      - run: {name: PXD059108-group3}
       - chapter: Explore results
       - open: /TopDownViewer
       - view: Lysate
@@ -87,16 +221,22 @@ scenarios:
   PXD051505:
     title: "PXD051505: ageing mouse heart, label-free"
     workflow: lfq
-    paper: Proteoforms changed between young and old mouse hearts
-    needs: [mouse FASTA (UniProt UP000000589), young/old groups of the 12 runs]
+    paper: 823 proteoforms of 134 proteins; 20 changed between young and old (7 up, 13 down in old)
+    sources:
+      - "Young (4M) and old (24M-25M) groups: factor value[age] of PXD051505_community_annotated.sdrf.tsv on PRIDE"
+      - "Database: mouse UniProt, 17141 entries (paper doi:10.1186/s12014-024-09509-1, Methods); the count matches the reviewed entries of UP000000589, inferred, not stated"
+      - "T1 and T2 of each heart are technical replicates (SDRF)"
     steps:
       - chapter: Import from PRIDE
       - open: /TopDownConfigure
-      - pride: {accession: PXD051505, files: "*.raw"}
+      - pride: {accession: PXD051505, files: "Mit_*.raw"}
       - chapter: Describe experiment
       - checkbox: {label: Identify proteoforms, on: true}
       - segment: Cell lysate or complex mixture
       - segment: "Label-free: compare runs"
+      - database: {search: "10090", proteome: UP000000589, proteins: reviewed}
+      - tab: Samples and groups
+      - design: https://ftp.pride.ebi.ac.uk/pride/data/archive/2024/10/PXD051505/PXD051505_community_annotated.sdrf.tsv
       - shot: Settings and groups
       - chapter: Run analysis
       - run: {name: PXD051505 young vs old}
@@ -109,8 +249,10 @@ scenarios:
   PXD068962:
     title: "PXD068962: native complexes"
     workflow: native
-    paper: Masses of native complexes (CZE-MS, E. coli)
-    needs: []
+    paper: Abundance changes of native E. coli complexes from logarithmic to stationary growth (label-free)
+    sources:
+      - "Native CZE-MS of complexes, label-free between growth phases (PRIDE description; paper doi:10.1021/acs.analchem.5c06099)"
+      - "Growth phase of each file: not checked yet; until then the runs are deconvolved without groups"
     steps:
       - chapter: Import from PRIDE
       - open: /TopDownConfigure

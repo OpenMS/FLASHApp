@@ -273,7 +273,8 @@ class Driver:
 
     def selectbox(self, label: str, option: str) -> Event:
         def act():
-            box = self.page.get_by_label(label).first
+            # The combobox, not the help button that shares its label
+            box = self.page.get_by_role("combobox", name=re.compile(rf"{re.escape(label)}$")).first
             box.click()
             self.page.get_by_role("option", name=option).first.click()
         return self.timed(f"{label}: {option}", act)

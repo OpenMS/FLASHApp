@@ -16,6 +16,12 @@ A scenario is a list of steps, each a one-key mapping:
     open: /TopDownViewer                  # a page of the app (workspace added)
     menu: Explore results                 # a menu entry
     pride: {accession: PXD074730, files: "*.raw", limit: 6}
+                                          # files: one pattern or a list of names/patterns
+    database: {search: "559292", proteome: UP000002311, proteins: all}
+                                          # a UniProt proteome as the Protein database
+    tab: Samples and groups                         # a tab of the page
+    channels: {"128": {sample: S1, condition: A}}   # the isobaric label table
+    design: https://.../file.sdrf.tsv     # import an SDRF or design.tsv as the groups
     browse: MS data                       # open the Browse dialog of that field
     pick: [file names]                    # files of the MS data field
     checkbox: {label: Identify proteoforms, on: true}
@@ -41,6 +47,8 @@ import sys
 import time
 from pathlib import Path
 
+import urllib.request
+
 import yaml
 from playwright.sync_api import sync_playwright
 
@@ -58,6 +66,14 @@ def load(name: str, path: Path = HERE / "scenarios.yaml") -> dict:
     if name not in scenarios:
         raise SystemExit(f"no scenario {name!r}; known: {', '.join(scenarios)}")
     return scenarios[name]
+
+
+def matches(name: str, pattern) -> bool:
+    """Whether a file name is wanted: no pattern, one pattern, or a list of them."""
+    if not pattern:
+        return True
+    patterns = [pattern] if isinstance(pattern, str) else list(pattern)
+    return any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
 class Session:
@@ -109,6 +125,11 @@ class Session:
     def do_select(self, arg):
         self.d.selectbox(arg["label"], arg["option"])
 
+    def do_tab(self, name):
+        """Open a tab of the page, such as a step of Describe experiment."""
+        self.d.timed(f"Tab: {name}", lambda: self.d.page.get_by_role(
+            "tab", name=re.compile(re.escape(name))).first.click())
+
     def do_shot(self, label):
         self.d.screenshot(label)
 
@@ -116,8 +137,92 @@ class Session:
         time.sleep(float(seconds))
 
     def do_browse(self, field):
-        self.d.button("📂 Browse")
+        """Open the Browse dialog beside a file field (MS data first, then the database)."""
+        n = 1 if str(field).lower().startswith("protein") else 0
+        self.d.timed(f"Browse {field}", lambda: self.d.page.get_by_role(
+            "button", name="📂 Browse").nth(n).click())
         self.d.page.get_by_role("dialog").first.wait_for()
+
+    def do_database(self, arg):
+        """Download a UniProt proteome through the Browse dialog of the database."""
+        page, d = self.d.page, self.d
+        self.do_browse("Protein database")
+        dialog = page.get_by_role("dialog").first
+        d.timed("Tab: Import from UniProt proteome",
+                lambda: dialog.get_by_role("tab", name=re.compile("UniProt")).click())
+        d.timed(f"Search {arg['search']}", lambda: (
+            dialog.get_by_placeholder(re.compile("taxonomy", re.I)).first.fill(str(arg["search"])),
+            dialog.get_by_role("button", name="Search").click()), timeout=120)
+        if arg.get("proteome"):
+            def pick():
+                dialog.get_by_label(re.compile("proteomes? found")).first.click()
+                page.get_by_role("option", name=re.compile(arg["proteome"])).first.click()
+            d.timed(f"Proteome {arg['proteome']}", pick)
+        scope = "All proteins" if arg.get("proteins", "reviewed") == "all" else "Reviewed"
+        d.timed(f"Proteins: {scope}", lambda: dialog.get_by_text(
+            re.compile(rf"^{scope}")).first.click())
+        d.timed("Download the proteome", lambda: dialog.get_by_role(
+            "button", name=re.compile("Add to")).first.click(), timeout=900)
+        d.screenshot(f"Database {arg.get('proteome', arg['search'])}")
+        page.keyboard.press("Escape")
+
+    def do_channels(self, rows):
+        """Fill in the sample and condition of labels in the isobaric label table.
+
+        The table is a grid drawn on a canvas, so each cell is clicked where it
+        is drawn (rows of equal height below the header), then edited.
+        """
+        page, d = self.d.page, self.d
+        grid = page.locator('[data-testid="stDataFrame"]').filter(
+            has=page.locator("canvas")).first
+        labels = grid.evaluate(
+            "g => [...g.querySelectorAll('td')].map(c => c.innerText)") or []
+        rows_shown = len(labels) // 3 + 1  # the header, then one row per label
+
+        def select(c, r):
+            grid.scroll_into_view_if_needed()
+            box = grid.locator("canvas").first.bounding_box()  # a rerun may move the table
+            row_h = box["height"] / rows_shown
+            x = box["x"] + box["width"] * (0.5 if c == 1 else 0.85)  # Sample, Condition
+            y = box["y"] + row_h * (r + 1.5)
+            page.mouse.click(x, y)
+            page.wait_for_timeout(300)
+
+        # The first click into the grid only gives it the focus: spend it on a cell.
+        grid.scroll_into_view_if_needed()
+        box = grid.locator("canvas").first.bounding_box()
+        page.mouse.click(box["x"] + box["width"] * 0.5, box["y"] + box["height"] / rows_shown * 1.5)
+        page.wait_for_timeout(300)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        for label, values in rows.items():
+            r = next((i for i, t in enumerate(labels[::3]) if t.strip() == str(label)), None)
+            if r is None:
+                raise RuntimeError(f"no label {label} in the label table")
+            for c, field in ((1, "sample"), (2, "condition")):
+                if field not in values:
+                    continue
+                def edit(r=r, c=c, text=str(values[field])):
+                    select(c, r)
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(300)
+                    page.keyboard.press("Control+A")
+                    page.keyboard.type(text)
+                    page.wait_for_timeout(200)
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(2500)  # the table is saved on a rerun
+                d.timed(f"Label {label}: {field} {values[field]}", edit, shot=False)
+        d.screenshot("Label table")
+
+    def do_design(self, url):
+        """Import an SDRF (or design.tsv) from a link as the samples and groups."""
+        local = Path(self.d.shots.parent, Path(url).name)
+        if not local.exists():
+            urllib.request.urlretrieve(url, local)  # noqa: S310 (a PRIDE link of the scenario)
+        upload = self.d.page.locator('[data-testid="stFileUploader"]').filter(
+            has_text="Import a design").locator("input[type=file]").first
+        self.d.timed(f"Import design {local.name}", lambda: upload.set_input_files(str(local)))
+        self.d.screenshot("Samples and groups")
 
     def do_pick(self, names):
         box = self.d.page.get_by_label("MS data").first
@@ -158,8 +263,7 @@ class Session:
         for i in range(rows.count()):
             row = rows.nth(i)
             name = row.locator(".tabulator-cell").nth(1).inner_text().strip()
-            want = (not pattern or fnmatch.fnmatch(name, pattern)) and \
-                (limit is None or kept < int(limit))
+            want = matches(name, pattern) and (limit is None or kept < int(limit))
             box = row.locator("input[type=checkbox]")
             if box.count() and box.is_checked() != want:
                 box.click()
