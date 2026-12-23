@@ -239,6 +239,17 @@ class Session:
             self.do_browse("MS data")
         d.timed("Tab: Import from PRIDE",
                 lambda: dialog.get_by_role("tab", name=re.compile("PRIDE")).click())
+        # The workspace is the scenario's own: an import it already ran (or is
+        # running) is this dataset's, so a re-recording does not download again.
+        page.wait_for_timeout(3000)
+        shown = dialog.inner_text()
+        if "Cancel import" in shown or "Import finished:" in shown:
+            d.wait_for(f"Import {arg['accession']}",
+                       lambda: "Import finished:" in dialog.inner_text(),
+                       timeout=float(arg.get("timeout", 4 * 3600)), every=10)
+            d.screenshot(f"Imported {arg['accession']}")
+            self._close_dialog()
+            return
         field = dialog.get_by_role("textbox").first
         d.timed(f"Look up {arg['accession']}", lambda: (
             field.fill(arg["accession"]),
@@ -252,6 +263,20 @@ class Session:
                    lambda: re.search(r"\d+ file\(s\) imported", self.text()) is not None,
                    timeout=float(arg.get("timeout", 4 * 3600)), every=10)
         d.screenshot(f"Imported {arg['accession']}")
+        self._close_dialog()
+
+    def _close_dialog(self):
+        """Close the Browse dialog, which stays open after an import."""
+        page = self.d.page
+        dialog = page.get_by_role("dialog").first
+        if not dialog.is_visible():
+            return
+        page.keyboard.press("Escape")
+        try:
+            dialog.wait_for(state="hidden", timeout=5000)
+        except Exception:
+            dialog.get_by_role("button", name="Close").first.click()
+            dialog.wait_for(state="hidden", timeout=10000)
 
     def _choose_files(self, dialog, pattern, limit):
         """Untick the rows of the file table that are not wanted."""
@@ -262,16 +287,32 @@ class Session:
         if not found:
             raise TimeoutError("the dataset's file list did not appear")
         frame = found[0]
-        rows = frame.locator(".tabulator-row")
-        kept = 0
-        for i in range(rows.count()):
-            row = rows.nth(i)
-            name = row.locator(".tabulator-cell").nth(1).inner_text().strip()
-            want = matches(name, pattern) and (limit is None or kept < int(limit))
-            box = row.locator("input[type=checkbox]")
-            if box.count() and box.is_checked() != want:
-                box.click()
-            kept += want
+        # The table draws only the rows in view, so walk it by scrolling.
+        holder = frame.locator(".tabulator-tableholder").first
+        seen, kept = set(), 0
+        for _ in range(1000):
+            rows = frame.locator(".tabulator-row")
+            fresh = False
+            for i in range(rows.count()):
+                row = rows.nth(i)
+                name = row.locator(".tabulator-cell").nth(1).inner_text().strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                fresh = True
+                want = matches(name, pattern) and (limit is None or kept < int(limit))
+                box = row.locator("input[type=checkbox]")
+                if box.count() and box.is_checked() != want:
+                    box.click()
+                kept += want
+            at_end = holder.evaluate(
+                "h => h.scrollTop + h.clientHeight >= h.scrollHeight - 2")
+            if at_end and not fresh:
+                break
+            holder.evaluate("h => { h.scrollTop += h.clientHeight * 0.8; }")
+            frame.wait_for_timeout(300)
+        if not kept:
+            raise ValueError(f"no file of the dataset matches {pattern!r}")
 
     @staticmethod
     def _file_table(frame) -> bool:
