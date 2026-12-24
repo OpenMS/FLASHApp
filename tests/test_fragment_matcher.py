@@ -42,6 +42,22 @@ def test_msalign_first_spectrum():
     assert parsed['precursor_mass'] == 9529.18
 
 
+def test_byte_order_mark_keeps_the_first_mass():
+    plain = '413.2276\t3157.5\n431.2392\t9414.4\n'
+    for text in ('\ufeff' + plain, ('\ufeff' + plain).encode('utf-8')):
+        parsed = fm.parse_mass_list(text)
+        assert parsed['masses'] == [413.2276, 431.2392]
+        assert parsed['intensities'] == [3157.5, 9414.4]
+        assert parsed['skipped'] == 0
+    # with comment lines first, as in the example mass list, nothing changes
+    commented = '# precursor mass 9529.1849\n' + plain
+    assert fm.parse_mass_list(('\ufeff' + commented).encode('utf-8'))['masses'] == [413.2276, 431.2392]
+    msalign = 'BEGIN IONS\nPRECURSOR_MASS=9529.18\n1043.51\t25000\nEND IONS\n'
+    parsed = fm.parse_mass_list(('\ufeff' + msalign).encode('utf-8'))
+    assert parsed['masses'] == [1043.51]
+    assert parsed['precursor_mass'] == 9529.18
+
+
 def test_no_masses():
     with pytest.raises(fm.MassListError):
         fm.parse_mass_list('mass\nabc\n')

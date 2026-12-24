@@ -66,7 +66,10 @@ def parse_mass_list(text):
     'precursor_mass': float or None, 'skipped': number of lines left out}.
     """
     if isinstance(text, bytes):
-        text = text.decode('utf-8', errors='replace')
+        # utf-8-sig drops the byte order mark Excel writes in 'CSV UTF-8' files
+        text = text.decode('utf-8-sig', errors='replace')
+    # pasted text can carry the mark too
+    text = text.lstrip('\ufeff')
     lines = text.splitlines()
     if any(line.strip().upper() == 'BEGIN IONS' for line in lines):
         return _parse_msalign(lines)
