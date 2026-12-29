@@ -120,7 +120,9 @@ sync:
   - tests/test_seed_demos.py
   - tests/test_run_manager.py
   - tests/test_captcha_pages.py
+  - tests/test_reanalysis_tools.py
   - requirements-app.txt
   - requirements-nodeps.txt
   - conda-requirements.txt
   - dependency-licenses.json
+  - tools/*
