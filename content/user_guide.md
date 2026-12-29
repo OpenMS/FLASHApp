@@ -63,7 +63,7 @@ Under the box, a short summary (🧭) says in plain words what the next start wi
 
 ### Samples and groups
 
-- **Label-free**: one row per run. Give each run its **condition** (for example *Control* and *Treated*) and, if they exist, its replicate and fraction. A sample sheet (design.tsv or SDRF) can be imported instead.
+- **Label-free**: one row per run. Give each run its **condition** (for example *Control* and *Treated*) and, if they exist, its replicate and fraction. A sample sheet can be imported instead with **Import a design**: a design.tsv, an SDRF file, MaxQuant's experimentalDesignTemplate.txt or any table with a file and a condition column. Runs are matched by file name, with or without extension; runs the sheet does not list keep their row.
 - **Isobaric labels**: choose the **Labels** (TMT 6-, 10-, 11-plex, TMTpro 16-, 18-plex, iTRAQ 4-, 8-plex). The table then lists one row per label channel: give each channel its **sample** name and its **condition**. Every channel needs a condition to be compared; a channel you leave empty is shown but not tested.
 
 ---
