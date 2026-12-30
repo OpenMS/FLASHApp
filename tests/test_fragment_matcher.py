@@ -130,6 +130,26 @@ def test_deconvolve_mz_finds_the_monoisotopic_mass():
     assert found['intensities'][0] > 0
 
 
+def test_deconvolve_mz_needs_no_whole_run_algorithm(monkeypatch):
+    # pyOpenMS drops FLASHDeconvAlgorithm (OpenMS/OpenMS#11314)
+    import pyopenms as oms
+    monkeypatch.delattr(oms, 'FLASHDeconvAlgorithm', raising=False)
+    mono, mz, intensities = _isotope_peaks('MNKTQLIDVIAEKAELSKTQAKAAL')
+    found = fm.deconvolve_mz(mz, intensities)
+    assert found['masses'] == [pytest.approx(mono, abs=0.01)]
+
+
+def test_deconvolve_mz_leaves_out_noise_peaks():
+    _, mz, intensities = _isotope_peaks('MNKTQLIDVIAEKAELSKTQAKAAL')
+    # A second pattern at 1/2000 of the first one's intensity
+    _, weak_mz, weak = _isotope_peaks('PEPTIDEKLMNRWAAGGHTTEEDLLK')
+    noise = [i / 2000 for i in weak]
+    assert max(noise) < max(intensities) / 1000
+    strong = [(m, i) for m, i in zip(mz, intensities) if i > max(intensities) / 1000]
+    expected = fm.deconvolve_mz([m for m, _ in strong], [i for _, i in strong])
+    assert fm.deconvolve_mz(mz + weak_mz, intensities + noise) == expected
+
+
 def test_deconvolve_mz_without_peaks():
     assert fm.deconvolve_mz([]) == {'masses': [], 'intensities': []}
 

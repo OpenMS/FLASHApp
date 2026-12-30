@@ -214,7 +214,7 @@ def clear_input(workspace):
 
 def deconvolve_mz(mz, intensities=None, min_charge=1, max_charge=None):
     """Neutral monoisotopic masses of a fragment spectrum given as m/z peaks,
-    by FLASHDeconv (pyOpenMS ``FLASHDeconvAlgorithm``, its default settings).
+    by FLASHDeconv (pyOpenMS ``SpectralDeconvolution``, its default settings).
 
     ``intensities`` default to 1 per peak (FLASHDeconv scores isotope
     patterns by intensity, so real intensities give better masses).
@@ -228,36 +228,27 @@ def deconvolve_mz(mz, intensities=None, min_charge=1, max_charge=None):
     peaks = sorted(zip(mz, intensities or [1.0] * len(mz)))
     if not peaks:
         return {'masses': [], 'intensities': []}
+    peaks = [(m, float(i or 1.0)) for m, i in peaks]
+    # As the FLASHDeconv tool: peaks up to 1/1000 of the highest are noise
+    threshold = max(i for _, i in peaks) / 1000
+    peaks = [(m, i) for m, i in peaks if i > threshold]
     spectrum = oms.MSSpectrum()
     spectrum.setMSLevel(2)
     spectrum.setRT(1.0)
     spectrum.setNativeID('scan=2')
-    spectrum.set_peaks(([p[0] for p in peaks], [float(p[1] or 1.0) for p in peaks]))
-    precursor = oms.Precursor()
-    precursor.setMZ(peaks[-1][0])
-    spectrum.setPrecursors([precursor])
-    # FLASHDeconv reads a run: one MS1 scan before the fragment spectrum
-    survey = oms.MSSpectrum()
-    survey.setMSLevel(1)
-    survey.setRT(0.9)
-    survey.setNativeID('scan=1')
-    survey.set_peaks(([peaks[-1][0]], [1.0]))
-    run = oms.MSExperiment()
-    run.addSpectrum(survey)
-    run.addSpectrum(spectrum)
+    spectrum.set_peaks(([m for m, _ in peaks], [i for _, i in peaks]))
 
-    algorithm = oms.FLASHDeconvAlgorithm()
+    algorithm = oms.SpectralDeconvolution()
     params = algorithm.getParameters()
-    params.setValue('SD:min_charge', int(min_charge))
+    params.setValue('min_charge', int(min_charge))
     if max_charge is not None:
-        params.setValue('SD:max_charge', int(max_charge))
+        params.setValue('max_charge', int(max_charge))
     algorithm.setParameters(params)
-    deconvolved, _ = algorithm.run(run)
-    found = []
-    for spec in deconvolved:
-        if spec.getOriginalSpectrum().getMSLevel() != 2:
-            continue
-        found.extend((pg.getMonoMass(), pg.getIntensity()) for pg in spec)
+    algorithm.calculateAveragine(False)  # after setParameters: covers max_mass
+    # An empty PeakGroup: no precursor that limits mass and charge
+    algorithm.performSpectrumDeconvolution(spectrum, 2, oms.PeakGroup())
+    found = [(pg.getMonoMass(), pg.getIntensity())
+             for pg in algorithm.getDeconvolvedSpectrum()]
     found.sort()
     return {'masses': [m for m, _ in found], 'intensities': [i for _, i in found]}
 
